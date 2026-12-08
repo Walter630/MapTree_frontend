@@ -16,13 +16,14 @@ export default defineComponent({
 
 <style scoped>
 .full-map-page {
+  position: fixed;
+  inset: 0 0 auto;
   width: 100%;
   height: 100vh;
   height: 100dvh;
   padding: 0;
   margin: 0;
   overflow: hidden;
-  position: relative;
 }
 
 /* Remove padding do v-main para esta página */

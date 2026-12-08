@@ -268,6 +268,7 @@ L.Icon.Default.mergeOptions({
 const DEFAULT_LAT = -3.7319
 const DEFAULT_LNG = -38.5267
 const DEFAULT_ZOOM = 15
+const TREE_MAP_BOUNDS_LIMIT = 5000
 const QUICK_TREE_TUTORIAL_FOCUS_ZOOM = 15
 const QUICK_TREE_TUTORIAL_MAX_ZOOM = 16
 const QUICK_TREE_TUTORIAL_TREE_CLEARANCE_METERS = 250
@@ -1673,7 +1674,7 @@ export default defineComponent({
           south,
           east,
           west,
-          500,
+          TREE_MAP_BOUNDS_LIMIT,
           controller.signal,
         )
         if (
@@ -1689,7 +1690,7 @@ export default defineComponent({
             .map((tree: TreeApiRecord) => parseTreeData(tree))
             .filter((tree): tree is TreeOnMap => tree !== null),
         )
-        partialBoundsView.value = records.length >= 500
+        partialBoundsView.value = records.length >= TREE_MAP_BOUNDS_LIMIT
         totalTreesInArea.value = records.length
         hasMoreTrees.value = partialBoundsView.value
 
@@ -1709,7 +1710,7 @@ export default defineComponent({
         if (!silent) {
           notify(
             partialBoundsView.value
-              ? 'Exibindo até 500 árvores. Aproxime o mapa para detalhar esta área.'
+              ? `Exibindo até ${TREE_MAP_BOUNDS_LIMIT.toLocaleString('pt-BR')} árvores. Aproxime o mapa para detalhar esta área.`
               : `${areaTrees.length} árvore(s) da área visível carregada(s)`,
             partialBoundsView.value ? 'info' : 'success',
           )
@@ -5697,7 +5698,7 @@ export default defineComponent({
       role="status"
     >
       <div class="bounds-limit-content">
-        <span>Esta área tem mais de 500 árvores. Aproxime o mapa para ver mais detalhes.</span>
+        <span>Esta área tem mais árvores do que o limite carregado. Aproxime o mapa para ver mais detalhes.</span>
         <v-btn size="small" variant="tonal" @click="zoomInToSeeMoreTrees">Aproximar</v-btn>
       </div>
     </v-alert>
