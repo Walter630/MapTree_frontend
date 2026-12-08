@@ -5266,22 +5266,6 @@ export default defineComponent({
       </div>
     </nav>
 
-    <!-- =====================================================
-         SEÇÃO 2: OVERLAY DE LOADING
-         - Mostra spinner quando busca localização ou carrega dados iniciais
-         ===================================================== -->
-    <Transition name="fade">
-      <div v-if="blockingMapLoading" class="locating-overlay glass-overlay">
-        <v-progress-circular indeterminate color="#C1E328" size="70" width="6" />
-        <p
-          class="text-white mt-5 font-weight-bold"
-          style="font-size: 18px; text-shadow: 0 2px 8px rgba(0, 0, 0, 0.7)"
-        >
-          {{ locating ? 'Buscando sua localização...' : 'Carregando dados iniciais do mapa...' }}
-        </p>
-      </div>
-    </Transition>
-
     <!-- ============ ROTA DIÁRIA ============ -->
     <v-card v-if="dailyRouteDate" class="daily-route-map-card" elevation="8">
       <div class="d-flex align-center mb-2">
@@ -7135,23 +7119,6 @@ export default defineComponent({
   border-radius: 8px;
   color: var(--mt-forest);
   font-weight: 700;
-}
-
-/* ============ OVERLAY LOADING ============ */
-.locating-overlay {
-  position: absolute;
-  inset: 0;
-  z-index: 2000;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  background: rgba(0, 0, 0, 0.45);
-  backdrop-filter: blur(8px);
-}
-
-.locating-overlay.fade-leave-active {
-  pointer-events: none;
 }
 
 /* ============ BUSCA TOPO ============ */

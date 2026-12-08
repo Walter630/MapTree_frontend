@@ -7,6 +7,7 @@
 
 import axios, { type AxiosInstance, type AxiosError, type InternalAxiosRequestConfig } from 'axios'
 import type { App } from 'vue'
+import { beginGlobalApiRequest, finishGlobalApiRequest } from '@/utils/globalApiLoading'
 import type {
   LandingDocument,
   LandingDraftResponse,
@@ -274,15 +275,23 @@ class ApiConnect {
       (config: InternalAxiosRequestConfig) => {
         const token = this.getAccessToken()
         if (token) config.headers.Authorization = `Bearer ${token}`
+        beginGlobalApiRequest(config)
         return config
       },
-      (error) => Promise.reject(error),
+      (error: AxiosError) => {
+        finishGlobalApiRequest(error.config)
+        return Promise.reject(error)
+      },
     )
 
     // Response — trata 401 e faz refresh automático
     this.axiosInstance.interceptors.response.use(
-      (response) => response,
+      (response) => {
+        finishGlobalApiRequest(response.config)
+        return response
+      },
       async (error: AxiosError) => {
+        finishGlobalApiRequest(error.config)
         const originalRequest = error.config as InternalAxiosRequestConfig & { _retry?: boolean }
 
         const url = originalRequest.url ?? ''

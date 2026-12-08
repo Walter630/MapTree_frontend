@@ -1,6 +1,7 @@
 <template>
   <v-app>
     <router-view />
+    <GlobalApiLoading />
     <!-- Vercel Web Analytics: só em produção (evita erros/ruído no console em dev) -->
     <Analytics v-if="isProd" />
   </v-app>
@@ -9,6 +10,7 @@
 <script lang="ts" setup>
 import { computed, provide, ref, watch } from 'vue'
 import { Analytics } from '@vercel/analytics/vue'
+import GlobalApiLoading from '@/components/shared/GlobalApiLoading.vue'
 import vuetify from '@/plugins/vuetify'
 import {
   readThemePreference,
