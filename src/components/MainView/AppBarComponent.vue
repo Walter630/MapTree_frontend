@@ -520,6 +520,7 @@ export default {
   object-fit: cover;
 }
 .user-name {
+  margin-inline-start: 8px;
   max-width: 150px;
   overflow: hidden;
   text-overflow: ellipsis;

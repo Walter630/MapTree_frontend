@@ -194,8 +194,6 @@ onMounted(loadProfile)
         </v-btn>
 
         <v-chip
-          color="green-lighten-4"
-          text-color="green-darken-4"
           variant="flat"
           class="profile-role"
         >
@@ -426,7 +424,13 @@ onMounted(loadProfile)
 
 .profile-role {
   flex: 0 0 auto;
+  background-color: var(--mt-surface-soft);
+  color: var(--mt-ink);
   font-weight: 800;
+}
+
+.profile-role :deep(.v-icon) {
+  color: inherit;
 }
 
 .profile-content {
