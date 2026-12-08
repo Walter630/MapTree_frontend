@@ -336,15 +336,6 @@
             <div class="section-header mb-4">
               <v-icon size="20" class="mr-2" color="brown-darken-1">mdi-terraform</v-icon>
               <span class="section-title">Inteligência de Solo & Terreno</span>
-              <v-chip
-                v-if="!data.soil"
-                size="x-small"
-                variant="tonal"
-                color="brown"
-                class="ml-auto font-weight-bold"
-              >
-                ESTIMATIVA REGIONAL (EMBRAPA)
-              </v-chip>
             </div>
 
             <!-- Growth & Definition Card -->
@@ -379,14 +370,11 @@
                 <div class="soil-metric-item">
                   <div class="d-flex justify-space-between text-caption font-weight-bold mb-1">
                     <span>Argila</span>
-                    <span>{{
-                      data.soil?.clay
-                        ? data.soil.clay.toFixed(1) + '%'
-                        : (soilInfo?.typicalClay || 60) + '% (Típica)'
-                    }}</span>
+                    <span>{{ data.soil?.clay != null ? data.soil.clay.toFixed(1) + '%' : 'Não informado' }}</span>
                   </div>
                   <v-progress-linear
-                    :model-value="data.soil?.clay || soilInfo?.typicalClay || 60"
+                    v-if="data.soil?.clay != null"
+                    :model-value="data.soil.clay"
                     height="6"
                     rounded
                     :color="soilMarkerColor"
@@ -399,14 +387,11 @@
                 <div class="soil-metric-item">
                   <div class="d-flex justify-space-between text-caption font-weight-bold mb-1">
                     <span>pH</span>
-                    <span>{{
-                      data.soil?.ph
-                        ? data.soil.ph.toFixed(1)
-                        : (soilInfo?.typicalPh || 6.5) + ' (Típico)'
-                    }}</span>
+                    <span>{{ data.soil?.ph != null ? data.soil.ph.toFixed(1) : 'Não informado' }}</span>
                   </div>
                   <v-progress-linear
-                    :model-value="(data.soil?.ph || soilInfo?.typicalPh || 6.5) * 11"
+                    v-if="data.soil?.ph != null"
+                    :model-value="data.soil.ph * 11"
                     height="6"
                     rounded
                     :color="soilMarkerColor"
@@ -421,7 +406,7 @@
                 <div class="metric-card">
                   <v-icon size="20" color="brown-darken-2">mdi-arrow-collapse-down</v-icon>
                   <p class="metric-value">
-                    {{ data.soil?.depth ? data.soil.depth.toFixed(1) + 'm' : '1.5m (Est.)' }}
+                    {{ data.soil?.depth != null ? data.soil.depth.toFixed(1) + 'm' : 'Não informado' }}
                   </p>
                   <p class="metric-label">Profundidade</p>
                 </div>
@@ -431,7 +416,7 @@
                   <v-icon size="20" color="orange-darken-3">mdi-slope-downhill</v-icon>
                   <p class="metric-value">
                     {{
-                      data.soil?.inclination ? data.soil.inclination.toFixed(0) + '°' : '8° (Suave)'
+                      data.soil?.inclination != null ? data.soil.inclination.toFixed(0) + '°' : 'Não informado'
                     }}
                   </p>
                   <p class="metric-label">Inclinação</p>
@@ -449,13 +434,26 @@
               <v-col cols="6" sm="3">
                 <div class="metric-card">
                   <v-icon size="20" color="green-darken-2">mdi-leaf-circle</v-icon>
-                  <p class="metric-value">{{ ((data.soil?.coverage || 0.6) * 100).toFixed(0) }}%</p>
+                  <p class="metric-value">
+                    {{ data.soil?.coverage != null ? (data.soil.coverage * 100).toFixed(0) + '%' : 'Não informado' }}
+                  </p>
                   <p class="metric-label">Cobertura</p>
                 </div>
               </v-col>
             </v-row>
           </div>
         </template>
+        <v-alert
+          v-else
+          type="info"
+          variant="tonal"
+          density="compact"
+          icon="mdi-terraform"
+          class="mt-5"
+          data-testid="soil-details-unavailable"
+        >
+          Dados de solo ainda não estão disponíveis para esta árvore.
+        </v-alert>
       </div>
       <v-alert
         v-else-if="showDetails"
@@ -741,12 +739,13 @@ export default defineComponent({
     },
 
     soilMarkerColor(): string {
-      const typeKey = this.data.soil?.soilType || this.data.soil?.quality || 'LATOSSOLO_VERMELHO'
+      const typeKey = this.data.soil?.soilType || this.data.soil?.quality || 'UNKNOWN'
       return getSoilInfo(typeKey).color
     },
 
-    soilInfo(): ReturnType<typeof getSoilInfo> {
-      const typeKey = this.data.soil?.soilType || this.data.soil?.quality || 'LATOSSOLO_VERMELHO'
+    soilInfo(): ReturnType<typeof getSoilInfo> | null {
+      if (!this.data.soil) return null
+      const typeKey = this.data.soil.soilType || this.data.soil.quality || 'UNKNOWN'
       return getSoilInfo(typeKey)
     },
 

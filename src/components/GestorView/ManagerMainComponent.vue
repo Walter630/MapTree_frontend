@@ -50,6 +50,14 @@
         >
           Criar rota
         </v-btn>
+        <v-btn
+          color="deep-purple-darken-1"
+          class="text-none"
+          prepend-icon="mdi-file-delimited-outline"
+          @click="goToCsvImport"
+        >
+          Importar árvores CSV
+        </v-btn>
       </div>
     </div>
 
@@ -640,6 +648,9 @@ export default defineComponent({
 
     goToMap() {
       this.$router.push('/manager/map')
+    },
+    goToCsvImport() {
+      this.$router.push('/manager/map?openTreeCsvImport=true')
     },
 
     goToCreateRoute() {

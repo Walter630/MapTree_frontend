@@ -1,0 +1,68 @@
+{
+  "contract": "contract.json",
+  "targetViewports": ["390x844", "1440x900"],
+  "renderedEvidence": [
+    {
+      "viewport": "390x844",
+      "artifact": "quick-mobile-390x844.png",
+      "observation": "Playwright Chromium: quick card follows the pin, the map pin remains visible, and search, filters, area banner, and map tools retain usable space."
+    },
+    {
+      "viewport": "1440x900",
+      "artifact": "quick-desktop-1440x900.png",
+      "observation": "Playwright Chromium: quick card sits beside the pin and avoids the search, filters, area banner, and map style control."
+    },
+    {
+      "viewport": "390x844",
+      "artifact": "quick-mobile-dark-390x844.png",
+      "observation": "Playwright Chromium dark theme: card, fields, cancel, and save remain readable with the map pin visible."
+    },
+    {
+      "viewport": "390x844",
+      "artifact": "complete-sheet-mobile-390x844.png",
+      "observation": "Playwright Chromium complete format: scrollable bottom sheet keeps the save action visible and the provisional pin above the sheet."
+    }
+  ],
+  "accessibility": {
+    "status": "pass",
+    "evidence": "Playwright covers arrow-key map movement and Enter placement, named controls and visible cancel action, light and dark themes, reduced motion, and the polite Árvore cadastrada announcement."
+  },
+  "responsive": {
+    "status": "pass",
+    "evidence": "Playwright measures real card/control bounds at 360x844, 390x844, 768x900, and 1440x900, and exercises the complete-format mobile sheet and the species menu."
+  },
+  "contentStates": {
+    "loading": {
+      "status": "pass",
+      "evidence": "Playwright test 'estados de carregamento do limite e catálogo vazio ficam claros' covers boundary loading and an empty species catalog."
+    },
+    "empty": {
+      "status": "pass",
+      "evidence": "The same Playwright scenario verifies the empty catalog provides recovery guidance and blocks saving without a species."
+    },
+    "error": {
+      "status": "pass",
+      "evidence": "Playwright tests preserve the draft and idempotency key after a recoverable tree API failure and permit a corrected retry."
+    },
+    "partial": {
+      "status": "pass",
+      "evidence": "Mobile complete-format Playwright scenario confirms the tree once, simulates measurement failure, checks history, then retries only the measurement with the same payload."
+    },
+    "success": {
+      "status": "pass",
+      "evidence": "Playwright verifies a saved marker appears, the registration card closes, the live region says Árvore cadastrada, and the next map tap starts another draft."
+    },
+    "permission": {
+      "status": "pass",
+      "evidence": "Playwright verifies points outside the configured boundary are blocked and distinguishes manager configuration guidance from staff guidance when a municipality is missing."
+    }
+  },
+  "verification": {
+    "playwright": "27 scenarios passed in Chromium; responsive capture and complete mobile recovery scenarios also passed after the full run.",
+    "unit": "33 tests passed in the registration-format and tree-registration page suites.",
+    "typeCheck": "npm run type-check passed.",
+    "lint": "npm run lint:check passed.",
+    "build": "npm run build passed.",
+    "apiScope": "Playwright API requests were mocked; no real API or database writes were made."
+  }
+}

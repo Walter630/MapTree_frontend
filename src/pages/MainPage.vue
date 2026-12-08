@@ -25,6 +25,8 @@ const route = useRoute()
 const HIDDEN_ROUTES = [
   '/',
   '/login',
+  '/accept-invitation',
+  '/verify-email',
   '/cadastro',
   '/cadastro/solicitacao',
   '/register',

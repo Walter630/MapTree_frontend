@@ -1,8 +1,9 @@
 <script setup lang="ts">
+import ProfileRouterOutlet from '@/components/routing/ProfileRouterOutlet.vue'
 </script>
 <template>
   <div class="admin-workspace">
-    <router-view />
+    <ProfileRouterOutlet />
   </div>
 </template>
 <style scoped>

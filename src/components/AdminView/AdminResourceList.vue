@@ -23,13 +23,30 @@ const saving = ref(false)
 const editOpen = ref(false)
 const deleteOpen = ref(false)
 const selected = ref<Row | null>(null)
+const managerOptions = ref<Manager[]>([])
 const actionError = ref('')
 const snackbar = ref(false)
 const message = ref('')
 const editForm = ref<{ validate: () => Promise<{ valid: boolean }> } | null>(null)
-const fields = reactive({ name: '', email: '', taxId: '', phone: '', isActive: true })
+const fields = reactive({
+  name: '',
+  email: '',
+  taxId: '',
+  phone: '',
+  managerIds: [] as string[],
+  isActive: true,
+})
 const active = computed(() => records.value.filter((record) => record.isActive).length)
 const unlinked = computed(() => records.value.filter((record) => !record.relatedName).length)
+const selectableManagers = computed(() => {
+  const assignedIds = new Set(fields.managerIds)
+  return managerOptions.value.filter((manager) =>
+    (manager.isActive || assignedIds.has(manager.id)) &&
+    (!manager.organizationId || manager.organizationId === selected.value?.id),
+  )
+})
+const requiredManagers = (value: unknown) =>
+  (Array.isArray(value) && value.length > 0) || 'Selecione ao menos um gestor.'
 const filtered = computed(() =>
   records.value.filter((record) => {
     const term = (search.value || '').trim().toLocaleLowerCase('pt-BR')
@@ -45,7 +62,7 @@ const filtered = computed(() =>
 const headers = computed(() => [
   { title: isCompany.value ? 'Empresa' : 'Gestor', key: 'name' },
   { title: isCompany.value ? 'CNPJ' : 'E-mail', key: 'identifier' },
-  { title: isCompany.value ? 'Responsável' : 'Empresa vinculada', key: 'relatedName' },
+  { title: isCompany.value ? 'Gestores vinculados' : 'Empresa vinculada', key: 'relatedName' },
   { title: 'Status', key: 'isActive' },
   { title: 'Ações', key: 'actions', sortable: false, align: 'end' as const },
 ])
@@ -66,13 +83,19 @@ async function load() {
         all.push(...data)
         if (data.length < 100) break
       }
+      const { data } = await apiConnect.get<Manager[]>('/users', { params: { role: 'MANAGER' } })
+      managerOptions.value = data
     } else {
       const { data } = await apiConnect.get<ManagerRow[]>('/users', { params: { role: 'MANAGER' } })
       all.push(...data)
     }
     records.value = all.map((record) => ({
       ...record,
-      relatedName: 'taxId' in record ? record.manager?.name || '' : record.organization?.name || '',
+      relatedName: 'taxId' in record
+        ? (record.managers?.length
+            ? record.managers.map((manager) => manager.name).join(', ')
+            : record.manager?.name || '')
+        : record.organization?.name || '',
     }))
   } catch (cause) {
     error.value = getApiErrorMessage(
@@ -90,6 +113,10 @@ function openEdit(record: Row) {
     taxId: 'taxId' in record ? record.taxId : '',
     email: 'email' in record ? record.email : '',
     phone: 'phone' in record ? record.phone : '',
+    managerIds: 'taxId' in record
+      ? record.managers?.map((manager) => manager.id) ??
+        (record.manager?.id ? [record.manager.id] : [])
+      : [],
     isActive: record.isActive,
   })
   actionError.value = ''
@@ -110,6 +137,7 @@ async function saveEdit() {
       ? {
           name: fields.name.trim(),
           taxId: fields.taxId.replace(/\D/g, ''),
+          managerIds: fields.managerIds,
           isActive: fields.isActive,
         }
       : {
@@ -210,7 +238,7 @@ onMounted(load)
         <v-text-field
           v-model="search"
           :label="
-            isCompany ? 'Buscar empresa, CNPJ ou responsável' : 'Buscar nome, e-mail ou empresa'
+            isCompany ? 'Buscar empresa, CNPJ ou gestor' : 'Buscar nome, e-mail ou empresa'
           "
           prepend-inner-icon="mdi-magnify"
           variant="outlined"
@@ -320,7 +348,22 @@ onMounted(load)
                 v-model="fields.phone"
                 label="Telefone"
                 variant="outlined" /></template
-            ><v-select
+            ><v-autocomplete
+              v-if="isCompany"
+              v-model="fields.managerIds"
+              :items="selectableManagers"
+              item-title="name"
+              item-value="id"
+              label="Gestores da empresa"
+              multiple
+              chips
+              closable-chips
+              variant="outlined"
+              :rules="[requiredManagers]"
+              no-data-text="Nenhum gestor ativo disponível para esta empresa"
+              hint="O primeiro da lista será o gestor principal."
+              persistent-hint
+            /><v-select
               v-model="fields.isActive"
               :items="[
                 { title: 'Ativo', value: true },
@@ -332,7 +375,7 @@ onMounted(load)
             <p class="text-body-2 text-grey-darken-1">
               {{
                 isCompany
-                  ? 'O responsável vinculado permanece o mesmo.'
+                  ? 'A empresa precisa manter pelo menos um gestor vinculado.'
                   : 'A empresa vinculada permanece a mesma.'
               }}
             </p></v-form

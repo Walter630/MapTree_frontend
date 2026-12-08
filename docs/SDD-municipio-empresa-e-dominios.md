@@ -24,6 +24,16 @@ A landing e a aplicação ainda dependem de configuração de domínio real. O `
 - `www.maptree.com.br/` serve a landing pública, inclusive com sessão ativa. `maptree.com.br/` redireciona permanentemente para `www`; caminhos diferentes de `/` nos dois hosts públicos redirecionam para o mesmo caminho em `app.maptree.com.br`, preservando a consulta, com exceção de `/api` e `/api/*`, que permanecem no host original e são encaminhados pelo rewrite ao backend. Essa exceção mantém as chamadas da landing no mesmo domínio e evita redirecionar respostas de API para outro host. O subdomínio `app` serve login e rotas da aplicação. O botão Entrar da landing aponta para `https://app.maptree.com.br/login`.
 - A página estática de indisponibilidade pode ser usada pela camada que entrega o tráfego apenas se ela continuar disponível quando a API cair e puder responder HTTP 503 sem cache prolongado. Falhas isoladas de API na aplicação aberta continuam exibindo mensagens próprias da operação.
 
+## Continuidade no cadastro de árvores pelo gestor
+
+- A empresa tem uma única configuração municipal oficial, compartilhada por gestor e funcionários. O gestor escolhe e confirma o município na tela existente `/manager/municipality`; o cadastro de cada árvore não repete essa escolha.
+- Se o limite estiver ausente ou inválido, o cadastro de árvore do gestor mostra **Configurar município** e abre a tela existente preservando o rascunho do formulário. Ao voltar, **Recarregar limite** busca novamente perfil/organização e geometria; a UI só libera o cadastro após receber um polígono válido.
+- A inclusão de espécie no catálogo compartilhado é independente da configuração municipal. A criação de árvore permanece bloqueada sem limite válido.
+- O endpoint municipal dedicado é a única rota que aceita a escolha do gestor. A edição geral da organização não envia nem permite alterar código, nome, UF ou geometria municipal pelo gestor; o backend também desconsidera ou rejeita esses campos nessa rota.
+- Enquanto lista de municípios, prévia do polígono ou gravação estiver ativa, os seletores correspondentes ficam desabilitados. A confirmação usa exatamente o código exibido na prévia; respostas antigas não substituem a escolha atual.
+- O backend busca a localidade e a malha diretamente nos endpoints oficiais do IBGE, persiste a configuração validada e rejeita payload municipal forjado. Timeout, resposta inválida ou indisponibilidade do IBGE não grava configuração parcial.
+- O validador geográfico do servidor aceita ponto interior e ponto na borda e recusa ponto externo. Não configurar limite aproximado nem confiar apenas na validação do navegador.
+
 ## Contratos e dados
 
 - Município: campos opcionais `municipalityCode`, `municipalityUf`, `municipalityName` e `municipalityGeometry` na organização. Quando configurados, o código precisa ter sete dígitos, a UF duas letras e a geometria Polygon/MultiPolygon válida. O ano/versão da malha oficial ainda não tem campo persistido.
@@ -48,6 +58,10 @@ A landing e a aplicação ainda dependem de configuração de domínio real. O `
 | Cenário | Resultado esperado | Verificação |
 |---|---|---|
 | Gestor abre Município no menu | Lista municípios oficiais por UF, pré-visualiza o polígono do IBGE e salva pela empresa da sessão | Build passou; navegação autenticada e persistência real pendentes |
+| Gestor inicia cadastro sem município ou com malha inválida | Vê **Configurar município**, abre a tela dedicada e, ao voltar, consegue recarregar o limite sem perder espécie, status ou localização digitada | Playwright com resposta controlada de perfil/organização; testar formulário antes e depois da configuração |
+| Gestor tenta enviar município pela edição geral da empresa | Campos municipais não aparecem/seguem no formulário e a API rejeita alteração forjada | Testes unitários de DTO/serviço e HTTP autenticado como gestor |
+| Seleção municipal está carregando, em prévia ou salvando | Controles ficam desabilitados; só o código da prévia visível é confirmado | Testes de componente e Playwright com respostas atrasadas |
+| IBGE retorna limite válido, inválido, 404 ou indisponibilidade | Apenas localidade oficial com polígono consistente persiste; erro não deixa atualização parcial | Testes de serviço com IBGE simulado e banco Mongo descartável |
 | Duas empresas no mesmo município e uma em outro | Usuário recebe somente inventário da empresa e município autorizados | Teste de API com identificadores alterados e dados de teste em banco descartável — pendente |
 | Ponto dentro, fora e na borda do município | Dentro e borda são aceitos; fora é recusado | Testes unitários passaram com geometria sintética; confirmar com malha oficial pendente |
 | Busca por bounds, detalhe, contagem e exportação | Empresa/município não vazam em nenhuma rota | Recorte municipal de endpoints geográficos tem testes unitários; integração por perfil e revisão de detalhe/exportação pendentes |

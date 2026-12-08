@@ -1,117 +1,64 @@
 <template>
   <v-container fluid class="page-shell py-8">
     <PageHeader
-      title="Cadastro de Funcionário"
-      subtitle="Cadastre os funcionários e suas funções."
+      title="Convidar funcionário"
+      subtitle="Envie um convite para a pessoa entrar na equipe da sua empresa."
       :breadcrumbs="[
         { text: 'Meu Painel', to: '/manager' },
         { text: 'Funcionários', to: '/manager/employees' },
-        { text: '#CadastrarFuncionário' },
+        { text: '#ConvidarFuncionário' },
       ]"
     />
 
-    <v-card class="mx-auto registration-card" elevation="0">
+    <v-card class="mx-auto invitation-card" elevation="0">
       <v-card-item class="pb-2">
         <template #prepend>
           <v-avatar color="green-lighten-5" size="48">
-            <v-icon color="green-darken-2">mdi-account-plus</v-icon>
+            <v-icon color="green-darken-2">mdi-email-plus-outline</v-icon>
           </v-avatar>
         </template>
-        <v-card-title>Cadastro de funcionário</v-card-title>
-        <v-card-subtitle>Cadastre os funcionários e suas funções.</v-card-subtitle>
+        <v-card-title>Convide alguém para sua empresa</v-card-title>
+        <v-card-subtitle>
+          A pessoa cria a própria conta com este e-mail, confirma o endereço e aceita o convite.
+        </v-card-subtitle>
       </v-card-item>
 
       <v-divider />
 
-      <v-form ref="form" v-model="valid" lazy-validation class="pa-6" @submit.prevent="registrar">
-        <p class="text-subtitle-1 font-weight-bold mb-4">Dados do funcionário</p>
-        <v-row>
-          <v-col cols="12" md="6">
-            <v-text-field
-              v-model="formData.name"
-              :rules="[rules.required]"
-              label="Nome do funcionário *"
-              placeholder="Digite o nome"
-              prepend-inner-icon="mdi-account"
-              variant="outlined"
-            />
-          </v-col>
-          <v-col cols="12" md="6">
-            <v-text-field
-              id="cpf-input"
-              v-model="cpfInput"
-              :rules="[rules.required]"
-              label="CPF *"
-              placeholder="000.000.000-00"
-              prepend-inner-icon="mdi-card-account-details"
-              inputmode="numeric"
-              maxlength="14"
-              variant="outlined"
-            />
-          </v-col>
-        </v-row>
+      <v-form v-model="valid" class="pa-6" @submit.prevent="registrar">
+        <v-alert
+          v-if="feedback.message"
+          :type="feedback.type"
+          variant="tonal"
+          role="status"
+          aria-live="polite"
+          class="mb-5"
+        >
+          {{ feedback.message }}
+        </v-alert>
 
-        <p class="text-subtitle-1 font-weight-bold mb-4 mt-4">Contato e acesso</p>
-        <v-row>
-          <v-col cols="12" md="6">
-            <v-text-field
-              v-model="formData.email"
-              :rules="[rules.required, rules.email]"
-              label="E-mail *"
-              placeholder="Digite o e-mail"
-              prepend-inner-icon="mdi-email-outline"
-              variant="outlined"
-            >
-              <template #label>
-                E-mail <span class="text-grey">— Endereço de e-mail</span>
-                <span class="text-error">*</span>
-              </template>
-            </v-text-field>
-          </v-col>
-          <v-col cols="12" md="6">
-            <v-text-field
-              id="phone-input"
-              v-model="phoneInput"
-              :rules="[rules.required, rules.contactFormat]"
-              label="Número de contato *"
-              placeholder="(88) 00000-0000"
-              prepend-inner-icon="mdi-phone-outline"
-              inputmode="numeric"
-              maxlength="15"
-              variant="outlined"
-            >
-              <template #prepend-inner>
-                <div class="d-flex align-center mr-2">
-                  <span class="mr-2">+55</span>
-                  <v-divider vertical />
-                </div>
-              </template>
-            </v-text-field>
-          </v-col>
-          <v-col cols="12" md="6">
-            <v-text-field
-              v-model="formData.password"
-              :rules="[rules.required, rules.minPassword]"
-              label="Senha *"
-              placeholder="Digite a senha"
-              type="password"
-              prepend-inner-icon="mdi-lock-outline"
-              variant="outlined"
-              hint="A senha deve ter pelo menos 6 caracteres."
-              persistent-hint
-            />
-          </v-col>
-        </v-row>
+        <v-text-field
+          v-model="email"
+          type="email"
+          label="E-mail do funcionário *"
+          placeholder="pessoa@empresa.com.br"
+          prepend-inner-icon="mdi-email-outline"
+          autocomplete="email"
+          variant="outlined"
+          :rules="[rules.required, rules.email]"
+          required
+        />
 
         <div class="d-flex flex-wrap justify-end ga-3 mt-2">
           <v-btn variant="outlined" type="button" @click="cancelForm">Cancelar</v-btn>
           <v-btn
             color="green-darken-2"
             type="submit"
-            :disabled="!valid"
-            prepend-icon="mdi-content-save"
+            :loading="inviting"
+            :disabled="!valid || inviting"
+            prepend-icon="mdi-email-send-outline"
           >
-            Salvar funcionário
+            Enviar convite
           </v-btn>
         </div>
       </v-form>
@@ -120,12 +67,24 @@
 </template>
 
 <script lang="ts">
+import { defineComponent } from 'vue'
 import { useRouter } from 'vue-router'
-import type { User } from '@/plugins/apiConnect'
 import PageHeader from '@/components/shared/PageHeader.vue'
-import { onlyDigits, formatCpf, formatPhone } from '@/utils/masks'
+import { getApiErrorMessage } from '@/utils/apiError'
 
-export default {
+interface InvitationResponse {
+  expiresAt?: string
+}
+
+interface InvitationError {
+  response?: {
+    data?: {
+      message?: string | string[]
+    }
+  }
+}
+
+export default defineComponent({
   name: 'CadastroFuncionario',
   components: { PageHeader },
 
@@ -136,102 +95,69 @@ export default {
   data() {
     return {
       valid: false,
-
-      formData: {
-        name: '',
-        email: '',
-        phone: '',
-        password: '',
-        cpf: '',
+      email: '',
+      inviting: false,
+      feedback: {
+        message: '',
+        type: 'success' as 'success' | 'error',
       },
-
       rules: {
-        required: (value: string) => !!value || 'Campo obrigatório.',
-        email: (value: string) => {
-          const pattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
-          return pattern.test(value) || 'Email inválido.'
-        },
-        minPassword: (v: string) => v.length >= 6 || 'A senha deve ter pelo menos 6 caracteres.',
-        contactFormat: (v: string) =>
-          (v && v.replace(/[^0-9]/g, '').length >= 10) ||
-          'Contato deve ter pelo menos 10 dígitos (DDD + Número).',
+        required: (value: string) => !!value?.trim() || 'Informe o e-mail do funcionário.',
+        email: (value: string) =>
+          /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim()) || 'Informe um e-mail válido.',
       },
     }
   },
 
-  computed: {
-    cpfInput: {
-      get(): string {
-        return this.formData.cpf
-      },
-      set(value: string) {
-        this.formData.cpf = formatCpf(value)
-      },
-    },
-    phoneInput: {
-      get(): string {
-        return this.formData.phone
-      },
-      set(value: string) {
-        this.formData.phone = formatPhone(value)
-      },
-    },
-  },
-
   methods: {
-    goBack() {
-      this.router.push('/manager/employees')
-    },
-
     async registrar() {
-      try {
-        // Garantir que estamos registrando um 'USER' associado à organização do gestor
-        const payload = {
-          ...this.formData,
-          cpf: onlyDigits(this.formData.cpf),
-          phone: onlyDigits(this.formData.phone),
-          role: 'USER',
-          isActive: true,
-        }
+      const normalizedEmail = this.email.trim().toLowerCase()
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail) || this.inviting) {
+        this.valid = false
+        this.feedback = { message: 'Informe um e-mail válido para enviar o convite.', type: 'error' }
+        return
+      }
 
-        const response = await this.$api.post<User>('/users', payload)
-        if (response.status === 201) {
-          this.router.push('/manager/employees')
+      this.inviting = true
+      this.feedback.message = ''
+      try {
+        const response = await this.$api.post<InvitationResponse>('/organizations/invitations', {
+          email: normalizedEmail,
+        })
+        const expiration = response.data?.expiresAt
+        const expirationMessage = expiration
+          ? ` O convite expira em ${new Date(expiration).toLocaleDateString('pt-BR')}.`
+          : ''
+        this.feedback = {
+          message: `Convite enviado para ${normalizedEmail}.${expirationMessage} A pessoa precisa criar ou acessar a própria conta, confirmar este e-mail e aceitar o convite.`,
+          type: 'success',
         }
+        this.email = ''
       } catch (error) {
-        console.error('Erro no registro: ', error)
-        alert('Falha ao cadastrar funcionário. Verifique os dados.')
+        const serverMessage = (error as InvitationError).response?.data?.message
+        const message = Array.isArray(serverMessage) ? serverMessage.join(' ') : serverMessage
+        this.feedback = {
+          message: message || getApiErrorMessage(error, 'Não foi possível enviar o convite. Tente novamente.'),
+          type: 'error',
+        }
+      } finally {
+        this.inviting = false
       }
     },
 
-    resetForm() {
-      ;(this.$refs.form as HTMLFormElement)?.reset()
-      this.formData = { name: '', email: '', password: '', cpf: '', phone: '' }
-    },
-
     cancelForm() {
-      this.resetForm()
-      this.router.push('/manager/employees')
+      this.email = ''
+      void this.router.push('/manager/employees')
     },
   },
-}
+})
 </script>
 
 <style scoped>
-.registration-card {
-  max-width: 980px;
-  border: 1px solid #e5e7eb;
+.invitation-card {
+  max-width: 760px;
+  border: 1px solid var(--mt-border);
   border-radius: 18px;
-}
-
-.v-text-field:deep(.v-input__prepend-inner) .v-divider {
-  height: 70%;
-  margin-right: 8px;
-  margin-left: -4px;
-}
-
-.v-text-field:deep(.v-label) span {
-  font-size: 0.75rem;
-  font-weight: 400;
+  background: var(--mt-surface);
 }
 </style>

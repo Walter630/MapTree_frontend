@@ -134,20 +134,39 @@ export const SOIL_TYPES: Record<string, SoilTypeInfo> = {
   },
 }
 
-export function getSoilInfo(type: string): SoilTypeInfo {
-  // Fallback seguro - sempre retorna um valor válido
-  const getFallback = (): SoilTypeInfo => ({
-    name: 'Latossolo Vermelho',
-    color: '#B71C1C',
+export const SOIL_QUALITY_INFO: Record<'GOOD' | 'REGULAR' | 'BAD', SoilTypeInfo> = {
+  GOOD: {
+    name: 'Qualidade boa',
+    color: '#2e7d32',
     quality: 'GOOD',
-    description: 'Solos profundos, muito intemperizados e ricos em ferro.',
-    growthImpact: 'Acelerado (+20%)',
-    typicalClay: 65,
-    typicalPh: 5.2,
-  })
+    description: 'Indicadores disponíveis apontam qualidade boa para o solo.',
+    growthImpact: 'Boa',
+    typicalClay: 0,
+    typicalPh: 0,
+  },
+  REGULAR: {
+    name: 'Qualidade regular',
+    color: '#ed9b22',
+    quality: 'REGULAR',
+    description: 'Indicadores disponíveis apontam qualidade regular para o solo.',
+    growthImpact: 'Regular',
+    typicalClay: 0,
+    typicalPh: 0,
+  },
+  BAD: {
+    name: 'Qualidade baixa',
+    color: '#c62828',
+    quality: 'BAD',
+    description: 'Indicadores disponíveis apontam limitações na qualidade do solo.',
+    growthImpact: 'Baixa',
+    typicalClay: 0,
+    typicalPh: 0,
+  },
+}
 
+export function getSoilInfo(type: string): SoilTypeInfo {
   if (!type || type === 'UNKNOWN') {
-    return getFallback()
+    return SOIL_TYPES.UNKNOWN!
   }
 
   const normalizedKey = type.toUpperCase().replace(/\s+/g, '_')
@@ -169,14 +188,14 @@ export function getSoilInfo(type: string): SoilTypeInfo {
 
   // Mapeamento por qualidade
   if (type === 'GOOD' || type === 'VERDE') {
-    return SOIL_TYPES.LATOSSOLO_VERMELHO ?? getFallback()
+    return SOIL_QUALITY_INFO.GOOD
   }
   if (type === 'REGULAR' || type === 'AMARELO') {
-    return SOIL_TYPES.ARGISSOLO ?? getFallback()
+    return SOIL_QUALITY_INFO.REGULAR
   }
   if (type === 'BAD' || type === 'AZUL') {
-    return SOIL_TYPES.NEOSSOLO_QUARTZARENICO ?? getFallback()
+    return SOIL_QUALITY_INFO.BAD
   }
 
-  return getFallback()
+  return SOIL_TYPES.UNKNOWN!
 }

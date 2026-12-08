@@ -57,6 +57,9 @@ const errorMessage = ref('')
 const successMessage = ref('')
 
 const stateCode = computed(() => states.find((state) => state.uf === selectedUf.value)?.code)
+const selectorsLocked = computed(() =>
+  loading.value || loadingMunicipalities.value || loadingBoundary.value || saving.value,
+)
 const selectedMunicipality = computed(() =>
   municipalityOptions.value.find((municipality) => String(municipality.id) === selectedCode.value),
 )
@@ -313,6 +316,7 @@ onMounted(load)
               <select
                 id="municipality-uf"
                 v-model="selectedUf"
+                :disabled="selectorsLocked"
                 class="tw:-mt-2 tw:min-h-12 tw:w-full tw:rounded-lg tw:border tw:border-slate-300 tw:bg-white tw:px-3 tw:text-base tw:outline-none tw:focus:border-emerald-700 tw:focus:ring-2 tw:focus:ring-emerald-700/20"
                 @change="onUfChange"
               >
@@ -324,7 +328,7 @@ onMounted(load)
               <select
                 id="municipality-city"
                 v-model="selectedCode"
-                :disabled="!selectedUf || loadingMunicipalities || !municipalityOptions.length"
+                :disabled="selectorsLocked || !selectedUf || !municipalityOptions.length"
                 class="tw:-mt-2 tw:min-h-12 tw:w-full tw:rounded-lg tw:border tw:border-slate-300 tw:bg-white tw:px-3 tw:text-base tw:outline-none tw:focus:border-emerald-700 tw:focus:ring-2 tw:focus:ring-emerald-700/20 tw:disabled:bg-slate-100 tw:disabled:text-slate-500"
                 @change="onMunicipalityChange"
               >
@@ -338,14 +342,14 @@ onMounted(load)
               <button
                 type="button"
                 class="tw:min-h-11 tw:rounded-lg tw:border tw:border-emerald-800 tw:px-4 tw:font-semibold tw:text-emerald-900 tw:hover:bg-emerald-50 tw:focus-visible:outline tw:focus-visible:outline-2 tw:focus-visible:outline-offset-2 tw:focus-visible:outline-emerald-700 tw:disabled:cursor-not-allowed tw:disabled:opacity-60"
-                :disabled="!selectedCode || loadingBoundary"
+                :disabled="selectorsLocked || !selectedCode"
                 @click="previewBoundary"
               >{{ loadingBoundary ? 'Consultando limite…' : previewGeometry ? 'Atualizar prévia oficial' : 'Pré-visualizar limite oficial' }}</button>
             </div>
 
             <div v-if="isChangingMunicipality" class="tw:mt-5 tw:rounded-xl tw:border tw:border-amber-300 tw:bg-amber-50 tw:p-4">
               <label class="tw:flex tw:items-start tw:gap-3 tw:text-sm tw:leading-5 tw:text-amber-950">
-                <input v-model="confirmMunicipalityChange" type="checkbox" class="tw:mt-1 tw:h-4 tw:w-4 tw:shrink-0 tw:accent-amber-700" />
+                <input v-model="confirmMunicipalityChange" type="checkbox" :disabled="selectorsLocked" class="tw:mt-1 tw:h-4 tw:w-4 tw:shrink-0 tw:accent-amber-700" />
                 <span>Confirmo a alteração do município da empresa. O recorte geográfico dos dados será atualizado.</span>
               </label>
             </div>

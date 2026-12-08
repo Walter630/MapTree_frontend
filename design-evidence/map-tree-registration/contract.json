@@ -1,0 +1,41 @@
+{
+  "productSurface": "MapTree map tree-registration card",
+  "userJob": "Register a tree repeatedly from a free map location without leaving the map, using the preferred quick or complete format.",
+  "direction": {
+    "purpose": "Keep the provisional pin, required fields, and save action together during field work.",
+    "audience": "Municipal field teams and managers who register trees on desktop and mobile.",
+    "tone": "Quiet, compact, high-contrast operational interface using MapTree surface and status tokens.",
+    "memorableDetail": "The registration card follows the provisional map pin and changes side when the viewport or pin leaves room.",
+    "constraints": [
+      "Vue 3, Leaflet, Vuetify species picker, Tailwind tw: prefix, existing MapTree tokens.",
+      "Quick format stays next to the pin; complete format becomes a bottom sheet only when it cannot fit on mobile.",
+      "Do not interrupt map navigation or allow a training practice to call the creation API."
+    ]
+  },
+  "primaryAction": "Salvar árvore",
+  "hierarchy": ["species and map location", "format-specific fields", "boundary and save state", "cancel"],
+  "referenceObservations": [
+    "User asks for the tree card next to the tapped point, matching the chosen format without asking on every registration.",
+    "Existing map uses a fixed left card; user requests both a quick flow and the complete form in the same map workflow.",
+    "Existing complete form provides status, age, health and paired measurement validation; reuse its field meanings and API order."
+  ],
+  "targetViewports": ["390x844", "1440x900"],
+  "contentStates": {
+    "loading": "Show species or boundary loading in a stable card without moving the pin.",
+    "empty": "No species catalog offers reload or manager guidance; no tree can be saved.",
+    "error": "Keep draft fields and point after recoverable API errors; uncertain retries keep the same payload and key.",
+    "partial": "If tree creation is confirmed but measurement fails, state that the tree is saved and allow only measurement recovery.",
+    "success": "Close card, convert pin to saved marker, announce Árvore cadastrada, and let next tap start another draft.",
+    "permission": "Explain unavailable municipality boundary and offer the manager configuration path when authorized."
+  },
+  "accessibility": [
+    "Arrow keys pan while the map itself has focus; Enter marks the current map center.",
+    "Controls have visible focus, accessible names, and touch targets of at least 44 px.",
+    "Use a polite live announcement after confirmed tree creation."
+  ],
+  "responsive": [
+    "Quick card anchors beside pin and flips/edge-clamps based on actual measured bounds.",
+    "Complete card becomes a scrollable bottom sheet only when it cannot fit; keep Save visible and pin visible above it.",
+    "Species menu and virtual keyboard are included in collision measurements."
+  ]
+}

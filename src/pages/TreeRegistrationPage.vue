@@ -13,6 +13,7 @@ import {
 import PageHeader from '@/components/shared/PageHeader.vue'
 import TreeSavingOverlay from '@/components/shared/TreeSavingOverlay.vue'
 import MunicipalityLocationPicker from '@/components/shared/MunicipalityLocationPicker.vue'
+import TreeSpeciesPicker, { type TreeSpeciesOption } from '@/components/shared/TreeSpeciesPicker.vue'
 import { clearTreeCreateAttemptKey, getTreeCreateAttemptKey } from '@/utils/treeCreateAttempt'
 import {
   createMunicipalityPointValidator,
@@ -20,11 +21,7 @@ import {
   type MunicipalityGeometry,
 } from '@/utils/municipalityGeometry'
 
-interface SpeciesOption {
-  id: string
-  commonName: string
-  scientificName?: string
-}
+type SpeciesOption = TreeSpeciesOption
 
 interface PendingMeasurement extends FieldMeasurementInput {
   treeId: string
@@ -69,79 +66,17 @@ const editTreeId = computed(() => (typeof route.params.treeId === 'string' ? rou
 const editUpdatedAt = ref<string | null>(null)
 const editReady = ref(false)
 const species = ref<SpeciesOption[]>([])
-const canManageSpecies = computed(() => appStore.user?.role === 'ADMIN')
-const speciesDialog = ref(false)
-const speciesMenu = ref(false)
-const savingSpecies = ref(false)
-const speciesError = ref('')
-const speciesFormRef = ref()
-const newSpecies = reactive({ commonName: '', scientificName: '', family: '' })
-
-function normalizeSpeciesName(value: string): string {
-  return value
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .trim()
-    .toLocaleLowerCase('pt-BR')
-}
-
-function filterSpecies(_value: string, query: string, item?: { raw: SpeciesOption }): boolean {
-  const search = normalizeSpeciesName(query)
-  return [item?.raw.commonName, item?.raw.scientificName].some((name) =>
-    normalizeSpeciesName(name || '').includes(search),
-  )
-}
-
-function openSpeciesDialog() {
-  if (!canManageSpecies.value) return
-  speciesMenu.value = false
-  speciesError.value = ''
-  Object.assign(newSpecies, { commonName: '', scientificName: '', family: '' })
-  speciesDialog.value = true
-}
-
-async function saveSpecies() {
-  if (!canManageSpecies.value) return
-  if (savingSpecies.value) return
-  const validation = await speciesFormRef.value?.validate()
-  if (!validation?.valid) return
-  const payload = {
-    commonName: newSpecies.commonName.trim(),
-    scientificName: newSpecies.scientificName.trim(),
-    family: newSpecies.family.trim(),
-  }
-  const normalize = (value: string) => value.trim().toLocaleLowerCase('pt-BR')
-  if (
-    species.value.some(
-      (item) =>
-        normalize(item.commonName) === normalize(payload.commonName) ||
-        normalize(item.scientificName || '') === normalize(payload.scientificName),
-    )
-  ) {
-    speciesError.value = 'Esta espécie já está no catálogo. Selecione o registro existente.'
-    return
-  }
-  savingSpecies.value = true
-  speciesError.value = ''
-  try {
-    const { data } = await apiConnect.post<SpeciesOption>('/species', payload)
-    species.value = [...species.value, data].sort((a, b) =>
-      a.commonName.localeCompare(b.commonName, 'pt-BR'),
-    )
-    form.speciesId = data.id
-    speciesDialog.value = false
-  } catch (error: unknown) {
-    speciesError.value = getApiErrorMessage(
-      error,
-      'Não foi possível cadastrar a espécie. Confira se ela já existe e tente novamente.',
-    )
-  } finally {
-    savingSpecies.value = false
-  }
+const canManageSpecies = computed(() =>
+  appStore.user?.role === 'ADMIN' || appStore.user?.role === 'MANAGER',
+)
+const isManager = computed(() => appStore.user?.role === 'MANAGER')
+function onSpeciesCreated(createdSpecies: SpeciesOption) {
+  species.value = [...species.value.filter(({ id }) => id !== createdSpecies.id), createdSpecies]
+    .sort((left, right) => left.commonName.localeCompare(right.commonName, 'pt-BR'))
 }
 
 const form = reactive({
-  speciesId: '',
+  speciesId: typeof route.query.speciesId === 'string' ? route.query.speciesId : '',
   latitude: initialCoordinate(route.query.latitude, -90, 90),
   longitude: initialCoordinate(route.query.longitude, -180, 180),
   age: '',
@@ -175,11 +110,24 @@ const returnMapQuery = computed(() => {
     const value = route.query[key]
     if (typeof value === 'string' && value) query[key] = value
   }
+  if (!treeSaved.value) {
+    for (const key of [
+      'treeMapDraftOpen',
+      'treeMapDraftLat',
+      'treeMapDraftLng',
+      'treeMapDraftSpeciesId',
+    ]) {
+      const value = route.query[key]
+      if (typeof value === 'string' && value) query[key] = value
+    }
+  }
+  if (treeSaved.value && savedTreeId.value) query.treeMapSavedTreeId = savedTreeId.value
   const date = route.query.routeDate
   if (typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date)) query.routeDate = date
   return query
 })
 const treeSaved = ref(false)
+const savedTreeId = ref('')
 const heatMapUrl = computed(() => {
   const path = backRoute.value === '/user' ? 'user/mapUser' : backRoute.value.slice(1) + '/map'
   return import.meta.env.BASE_URL + path + '?camada=calor'
@@ -552,6 +500,7 @@ async function submit() {
   successMessage.value = ''
   warningMessage.value = ''
   treeSaved.value = false
+  savedTreeId.value = ''
   try {
     const result = await formRef.value?.validate()
     if (result && !result.valid) return
@@ -602,19 +551,26 @@ async function submit() {
       successMessage.value = 'Árvore atualizada com sucesso.'
       saveProgress.value = 100
       treeSaved.value = true
+      savedTreeId.value = data.id
       return
     }
 
     const location = `${payload.latitude}, ${payload.longitude}`
     const idempotencyKey = await getTreeCreateAttemptKey(payload)
     const response = await apiConnect.createTree<{ id?: string }>(payload, idempotencyKey)
+    const treeId = response?.data?.id
+    if (typeof treeId !== 'string' || !treeId.trim()) {
+      errorMessage.value = 'A API não confirmou o cadastro. Seus dados foram mantidos; tente novamente.'
+      return
+    }
     clearTreeCreateAttemptKey(idempotencyKey)
     saveProgress.value = 50
     treeSaved.value = true
+    savedTreeId.value = treeId
     // A árvore está gravada: limpa o formulário antes da segunda gravação para
     // que um reenvio não duplique o cadastro.
     resetForm()
-    await saveInitialMeasurement(response?.data?.id, measurement, location)
+    await saveInitialMeasurement(treeId, measurement, location)
   } catch (error: unknown) {
     const response = (error as {
       response?: { status?: number; data?: { message?: string | string[] } }
@@ -630,7 +586,7 @@ async function submit() {
             error,
             isEditMode.value
               ? 'Não foi possível atualizar a árvore. Confira os dados e tente novamente.'
-              : 'Não foi possível cadastrar a árvore. Confira os dados e tente novamente.',
+              : 'Não foi possível confirmar o cadastro. Seus dados foram mantidos; tente novamente.',
           )
   } finally {
     loading.value = false
@@ -789,44 +745,21 @@ watch(
                 <v-icon color="green-darken-3" aria-hidden="true">mdi-tree-outline</v-icon>
                 <span class="text-subtitle-2">Selecione a espécie da árvore</span>
               </div>
-              <v-autocomplete
+              <TreeSpeciesPicker
                 v-model="form.speciesId"
-                v-model:menu="speciesMenu"
-                :menu-props="{ maxHeight: 360 }"
                 :items="species"
-                item-title="commonName"
-                item-value="id"
                 label="Espécie *"
-                prepend-inner-icon="mdi-leaf"
                 :loading="loadingSpecies"
-                :rules="[rules.required]"
-                variant="outlined"
-                hint="Pesquise pelo nome popular ou científico."
-                :custom-filter="filterSpecies"
+                :disabled="loading || loadingExistingTree"
+                :can-create="!isEditMode && canManageSpecies"
                 :no-data-text="canManageSpecies
                   ? 'Nenhuma espécie encontrada. Use Cadastrar espécie para adicioná-la.'
                   : 'Nenhuma espécie encontrada. Solicite a inclusão ao administrador.'"
-                persistent-hint
-              >
-                <template v-if="!isEditMode && canManageSpecies" #prepend-item>
-                  <div class="pa-2">
-                    <v-btn
-                      block
-                      variant="tonal"
-                      color="green-darken-3"
-                      prepend-icon="mdi-plus"
-                      :disabled="loadingSpecies"
-                      data-testid="create-species-option"
-                      @click="openSpeciesDialog"
-                      >Cadastrar nova espécie</v-btn
-                    >
-                  </div>
-                  <v-divider />
-                </template>
-                <template #item="{ props, item }">
-                  <v-list-item v-bind="props" :subtitle="item.raw.scientificName" />
-                </template>
-              </v-autocomplete>
+                hint="Pesquise pelo nome popular ou científico."
+                test-id="registration-species"
+                :menu-props="{ maxHeight: 360 }"
+                @species-created="onSpeciesCreated"
+              />
               <p v-if="!canManageSpecies" class="text-caption text-medium-emphasis mt-2 mb-0">
                 Não encontrou a espécie? Solicite a inclusão ao administrador.
               </p>
@@ -863,6 +796,27 @@ watch(
           data-testid="municipality-boundary-load-error"
         >
           {{ municipalityBoundaryError }}
+          <div class="d-flex flex-wrap ga-2 mt-3">
+            <v-btn
+              v-if="isManager"
+              size="small"
+              variant="tonal"
+              color="green-darken-3"
+              append-icon="mdi-open-in-new"
+              :to="{ name: 'ManagerMunicipality' }"
+              target="_blank"
+              rel="noopener"
+              data-testid="configure-municipality"
+            >Configurar município</v-btn>
+            <v-btn
+              size="small"
+              variant="text"
+              :loading="municipalityBoundaryLoading"
+              :disabled="municipalityBoundaryLoading"
+              data-testid="reload-municipality-boundary"
+              @click="loadMunicipalityBoundary"
+            >Recarregar limite</v-btn>
+          </div>
         </v-alert>
         <v-alert
           v-if="requiresMunicipalityBoundary && municipalityGeometry && locationBoundaryMessage"
@@ -1015,53 +969,7 @@ watch(
         </div>
       </v-form>
     </v-card>
-    <v-dialog v-model="speciesDialog" max-width="520" :persistent="savingSpecies">
-      <v-card rounded="xl" title="Cadastrar espécie">
-        <v-form ref="speciesFormRef" @submit.prevent="saveSpecies">
-          <v-card-text>
-            <p class="text-body-2 mb-4">
-              A espécie ficará disponível no catálogo para os próximos cadastros de árvores.
-            </p>
-            <v-alert v-if="speciesError" type="error" variant="tonal" class="mb-4">{{
-              speciesError
-            }}</v-alert>
-            <v-text-field
-              v-model="newSpecies.commonName"
-              label="Nome popular *"
-              :rules="[rules.required]"
-              variant="outlined"
-              :disabled="savingSpecies"
-            />
-            <v-text-field
-              v-model="newSpecies.scientificName"
-              label="Nome científico *"
-              :rules="[rules.required]"
-              variant="outlined"
-              :disabled="savingSpecies"
-            />
-            <v-text-field
-              v-model="newSpecies.family"
-              label="Família botânica *"
-              :rules="[rules.required]"
-              variant="outlined"
-              :disabled="savingSpecies"
-            />
-          </v-card-text>
-          <v-card-actions class="px-6 pb-5">
-            <v-spacer />
-            <v-btn :disabled="savingSpecies" @click="speciesDialog = false">Cancelar</v-btn>
-            <v-btn
-              type="submit"
-              color="green-darken-3"
-              variant="flat"
-              :loading="savingSpecies"
-              :disabled="savingSpecies"
-              >Salvar e selecionar</v-btn
-            >
-          </v-card-actions>
-        </v-form>
-      </v-card>
-    </v-dialog>
+
 
   </v-container>
 </template>

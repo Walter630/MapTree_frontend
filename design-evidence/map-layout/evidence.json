@@ -1,0 +1,110 @@
+{
+  "contract": "docs/SDD-mapa-cadastro-rota-diaria.md#navegacao-busca-e-detalhes-no-mapa",
+  "targetViewports": [
+    "1440x900",
+    "768x900",
+    "390x844",
+    "360x844"
+  ],
+  "accessibility": {
+    "status": "pass",
+    "evidence": "Playwright acionou Lista de árvores com Enter, verificou nome acessível, aria-pressed e alvo de 44 px; na barra desktop, ícones têm rótulos visíveis abaixo, e no celular os controles permanecem no menu móvel. Busca recente, detalhe do local, ações e fechamento são operáveis; o botão Sair aparece no topo com ícone e texto."
+  },
+  "responsive": {
+    "status": "pass",
+    "evidence": "Playwright mediu busca, área, filtros, drawer, cadastro, detalhe de local e largura do body em 1440, 768, 390 e 360 px; filtros ficam ao lado da busca em desktop e abaixo dela em celular; cartão de local no celular começa após o aviso da área, sem overflow horizontal."
+  },
+  "contentStates": {
+    "loading": {
+      "status": "pass",
+      "evidence": "O teste reteve a consulta do limite e confirmou a mensagem Carregando limite oficial antes de liberar o cadastro."
+    },
+    "empty": {
+      "status": "pass",
+      "evidence": "A captura desktop mostra inventário vazio com contagem zero e mensagem correspondente; catálogo vazio mantém Salvar árvore desabilitado."
+    },
+    "error": {
+      "status": "pass",
+      "evidence": "Com tiles externos bloqueados de propósito, o aviso oferece Tentar novamente. No celular, ele fica abaixo do resumo da área, permite tocar no mapa e mantém o botão de repetição acionável; no desktop, usa a área livre à direita do drawer."
+    },
+    "partial": {
+      "status": "pass",
+      "evidence": "A falha simulada da API de árvores mantém o limite, informa indisponibilidade e oferece Tentar novamente, sem marcadores de demonstração."
+    },
+    "success": {
+      "status": "pass",
+      "evidence": "A suíte E2E com API simulada confirma cadastro após Salvar árvore e confirma que a etapa de prática do tutorial não envia cadastro."
+    },
+    "permission": {
+      "status": "pass",
+      "evidence": "Testes com usuário e gestor sem limite mostram orientações adequadas; apenas o gestor recebe a ação Configurar município."
+    }
+  },
+  "renderedEvidence": [
+    {
+      "viewport": "1440x900",
+      "artifact": "desktop-inventory-1440x900.png",
+      "observation": "Busca e área no topo esquerdo; inventário abre abaixo do resumo e deixa visível a região de Limoeiro do Norte e Tabuleiro do Norte."
+    },
+    {
+      "viewport": "1440x900",
+      "artifact": "desktop-registration-1440x900.png",
+      "observation": "Nova árvore alinha com a coluna do resumo municipal; o mapa regional permanece visível."
+    },
+    {
+      "viewport": "1440x900",
+      "artifact": "desktop-navigation-1440x900.png",
+      "observation": "Ferramentas ficam na barra lateral esquerda; busca e filtros alinham pelo topo, filtros ocupam só a largura dos botões e só o botão de mapa/satélite permanece à direita."
+    },
+    {
+      "viewport": "1440x900",
+      "artifact": "desktop-navigation-labeled-1440x900.png",
+      "observation": "Barra lateral de 92 px exibe ícone e rótulo abaixo; busca, filtros, área e inventário começam depois da barra."
+    },
+    {
+      "viewport": "1440x900",
+      "artifact": "desktop-place-details-1440x900.png",
+      "observation": "Resultado de busca abre cartão MapTree com local, endereço, rotas, favorito, árvores próximas, compartilhar e link externo para imagens da rua."
+    },
+    {
+      "viewport": "768x900",
+      "artifact": "tablet-registration-768x900.png",
+      "observation": "No breakpoint tablet a navegação desktop desaparece e o cadastro continua utilizável."
+    },
+    {
+      "viewport": "390x844",
+      "artifact": "mobile-map-390x844.png",
+      "observation": "Busca, município, resumo de árvores e ferramentas acessíveis sem overflow horizontal."
+    },
+    {
+      "viewport": "390x844",
+      "artifact": "mobile-registration-dark-390x844.png",
+      "observation": "Tema escuro com tiles OSM, área oficial, pino de treino e cadastro inferior."
+    },
+    {
+      "viewport": "360x844",
+      "artifact": "mobile-map-360x844.png",
+      "observation": "Tela estreita mostra o resumo abaixo da área; a instrução quebra em duas linhas e Ver área vira ícone com nome acessível."
+    },
+    {
+      "viewport": "360x844",
+      "artifact": "mobile-navigation-menu-360x844.png",
+      "observation": "Com o menu lateral aberto, as ferramentas de mapa ficam dentro do painel; filtros permanecem abaixo da busca e o mapa/satélite fica no canto direito."
+    },
+    {
+      "viewport": "390x844",
+      "artifact": "mobile-tree-exit-390x844.png",
+      "observation": "O cartão Nova árvore mantém ícone, título e ajuda alinhados; o botão Sair com X e texto fica na primeira linha do cartão, visível no canto superior direito."
+    },
+    {
+      "viewport": "390x844",
+      "artifact": "mobile-place-details-390x844.png",
+      "observation": "Detalhe de local fica abaixo do aviso municipal, com ações legíveis, barra de busca alinhada e sem rolagem horizontal."
+    },
+    {
+      "viewport": "1440x900",
+      "artifact": "map-base-error-1440x900.png",
+      "observation": "Fallback de tiles com ação de repetição na área livre à direita do inventário."
+    }
+  ]
+}
