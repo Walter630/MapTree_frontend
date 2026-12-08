@@ -131,7 +131,9 @@ export interface Company {
   taxId: string
   isOutsourced: boolean
   managerId?: string
-  manager: Manager
+  manager?: Manager
+  managers?: Manager[]
+  managerIds?: string[]
   isActive: boolean
   createdAt?: Date
 }
@@ -634,6 +636,20 @@ class ApiConnect {
 
   public importMapTreeCsv(filePath: string) {
     return this.axiosInstance.post('/trees/import-maptree-csv', { filePath })
+  }
+
+  public importMapTreeCsvUpload(file: File) {
+    const formData = new FormData()
+    formData.append('file', file)
+    return this.axiosInstance.post<{
+      imported: number
+      errors: number
+      skipped: number
+      skippedInvalidCoordinates: number
+      skippedOutsideMunicipality: number
+    }>('/trees/import-maptree-csv/upload', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    })
   }
 }
 

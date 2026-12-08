@@ -1,7 +1,9 @@
-<script setup lang="ts"></script>
+<script setup lang="ts">
+import ProfileRouterOutlet from '@/components/routing/ProfileRouterOutlet.vue'
+</script>
 
 <template>
-  <router-view />
+  <ProfileRouterOutlet />
 </template>
 
 <style scoped></style>

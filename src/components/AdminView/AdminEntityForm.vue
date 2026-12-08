@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { apiConnect, type Manager } from '@/plugins/apiConnect'
+import { apiConnect, type Company, type Manager } from '@/plugins/apiConnect'
 import PageHeader from '@/components/shared/PageHeader.vue'
 import { getApiErrorMessage } from '@/utils/apiError'
 const props = defineProps<{ kind: 'company' | 'manager' }>()
@@ -14,10 +14,11 @@ const error = ref('')
 const optionsError = ref('')
 const form = ref<{ validate: () => Promise<{ valid: boolean }> } | null>(null)
 const managers = ref<Manager[]>([])
+const companies = ref<Company[]>([])
 const fields = reactive({
   name: '',
   taxId: '',
-  managerId: '',
+  managerIds: [] as string[],
   isOutsourced: false,
   email: '',
   cpf: '',
@@ -27,6 +28,8 @@ const fields = reactive({
   isActive: true,
 })
 const required = (value: unknown) => !!String(value || '').trim() || 'Preencha este campo.'
+const requiredManagers = (value: unknown) =>
+  (Array.isArray(value) && value.length > 0) || 'Selecione ao menos um gestor.'
 async function loadOptions() {
   loadingOptions.value = true
   optionsError.value = ''
@@ -34,6 +37,16 @@ async function loadOptions() {
     if (isCompany.value) {
       const { data } = await apiConnect.get<Manager[]>('/users', { params: { role: 'MANAGER' } })
       managers.value = data.filter((manager) => manager.isActive && !manager.organizationId)
+    } else {
+      const all: Company[] = []
+      for (let page = 1; ; page++) {
+        const { data } = await apiConnect.get<Company[]>('/organizations', {
+          params: { page, limit: 100 },
+        })
+        all.push(...data)
+        if (data.length < 100) break
+      }
+      companies.value = all.filter((company) => company.isActive)
     }
   } catch (cause) {
     optionsError.value = getApiErrorMessage(
@@ -54,7 +67,8 @@ async function save() {
       await apiConnect.post('/organizations', {
         name: fields.name.trim(),
         taxId: fields.taxId.replace(/\D/g, ''),
-        managerId: fields.managerId,
+        managerId: fields.managerIds[0],
+        managerIds: fields.managerIds,
         isOutsourced: fields.isOutsourced,
         isActive: fields.isActive,
       })
@@ -148,22 +162,25 @@ onMounted(loadOptions)
                 ]"
                 variant="outlined"
               /><v-autocomplete
-                v-model="fields.managerId"
+                v-model="fields.managerIds"
                 :items="managers"
                 item-title="name"
                 item-value="id"
-                label="Gestor responsável *"
+                label="Gestores da empresa *"
+                multiple
+                chips
+                closable-chips
                 variant="outlined"
-                :rules="[required]"
+                :rules="[requiredManagers]"
                 :loading="loadingOptions"
-                no-data-text="Nenhum gestor ativo sem vínculo"
+                no-data-text="Nenhum gestor ativo sem empresa"
                 class="full-field"
               /><v-alert
                 v-if="!loadingOptions && !optionsError && !managers.length"
                 type="info"
                 variant="tonal"
                 class="full-field mb-4"
-                >Cadastre um gestor sem empresa antes de concluir este vínculo.<v-btn
+                >Cadastre gestores sem empresa antes de concluir este vínculo.<v-btn
                   to="/admin/register-managers"
                   variant="text"
                   size="small"
@@ -172,7 +189,18 @@ onMounted(loadOptions)
               ></template
             >
             <template v-else
-              ><v-text-field
+              ><v-autocomplete
+                v-model="fields.organizationId"
+                :items="companies"
+                item-title="name"
+                item-value="id"
+                label="Vincular a uma empresa (opcional)"
+                variant="outlined"
+                :loading="loadingOptions"
+                clearable
+                no-data-text="Nenhuma empresa ativa disponível"
+                class="full-field"
+              /><v-text-field
                 v-model="fields.email"
                 label="E-mail *"
                 type="email"
@@ -208,7 +236,7 @@ onMounted(loadOptions)
                 variant="outlined"
                 :rules="[required, (v) => v.length >= 8 || 'Use pelo menos 8 caracteres.']"
               /><v-alert type="info" variant="tonal" class="full-field mb-4"
-                >Você pode criar o gestor primeiro e vinculá-lo ao cadastrar a empresa.</v-alert
+                >Você pode associar o gestor agora ou deixá-lo sem empresa para vincular depois.</v-alert
               ></template
             >
             <v-select
@@ -243,7 +271,7 @@ onMounted(loadOptions)
         <p>
           {{
             isCompany
-              ? 'O gestor vinculado acompanha os funcionários e os serviços da organização.'
+              ? 'Os gestores vinculados acompanham os funcionários e os serviços da organização.'
               : 'O perfil de gestor permite acompanhar a equipe e suas operações, sem as permissões de administrador.'
           }}
         </p>
@@ -263,11 +291,11 @@ onMounted(loadOptions)
         <div class="guide-step">
           <span>2</span>
           <div>
-            <strong>{{ isCompany ? 'Defina o responsável' : 'Prepare o acesso' }}</strong>
+            <strong>{{ isCompany ? 'Associe os gestores' : 'Prepare o acesso' }}</strong>
             <p>
               {{
                 isCompany
-                  ? 'Selecione um gestor ativo e disponível.'
+                  ? 'Selecione um ou mais gestores ativos e disponíveis.'
                   : 'Defina a senha inicial e o status da conta.'
               }}
             </p>

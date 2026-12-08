@@ -120,7 +120,7 @@ describe('TreeRegistrationPage', () => {
       }
       return Promise.reject(new Error(`GET inesperado: ${url}`))
     })
-    post.mockResolvedValue({ status: 201, data: {} })
+    post.mockResolvedValue({ status: 201, data: { id: 'tree-default' } })
     route.path = '/user'
     route.params = {}
     route.query = {}
@@ -165,6 +165,7 @@ describe('TreeRegistrationPage', () => {
         treeMapZoom: '16',
         treeMapRegion: 'fortaleza',
         treeMapFilter: 'CRITICAL',
+        treeMapSavedTreeId: 'tree-9',
       },
     })
   })
@@ -280,49 +281,60 @@ describe('TreeRegistrationPage', () => {
     await flushPromises()
   }
 
+  async function openSpeciesCreateDialog(wrapper: ReturnType<typeof mountPage>['wrapper']) {
+    const picker = wrapper.findComponent({ name: 'TreeSpeciesPicker' })
+    expect(picker.exists()).toBe(true)
+    const exposed = picker.vm as unknown as { openCreateDialog: () => void }
+    exposed.openCreateDialog()
+    await nextTick()
+    await flushPromises()
+    expect(document.querySelector('.v-overlay--active [data-testid="create-species-dialog"]')).not.toBeNull()
+  }
+
+  async function setSpeciesDialogInput(testId: string, value: string) {
+    const input = document.querySelector<HTMLInputElement>(
+      `.v-overlay--active [data-testid="${testId}"] input`,
+    )
+    expect(input).not.toBeNull()
+    input!.value = value
+    input!.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+  }
+
   async function createSpecies(
     wrapper: ReturnType<typeof mountPage>['wrapper'],
     commonName = 'Oiticica',
   ) {
-    const vm = wrapper.vm as unknown as {
-      openSpeciesDialog: () => void
-      newSpecies: { commonName: string; scientificName: string; family: string }
-      saveSpecies: () => Promise<void>
-    }
-    vm.openSpeciesDialog()
-    await nextTick()
-    Object.assign(vm.newSpecies, {
-      commonName,
-      scientificName: 'Licania rigida',
-      family: 'Chrysobalanaceae',
-    })
-    await nextTick()
-    await vm.saveSpecies()
+    await openSpeciesCreateDialog(wrapper)
+    await setSpeciesDialogInput('create-species-common-name', commonName)
+    await setSpeciesDialogInput('create-species-scientific-name', 'Licania rigida')
+    await setSpeciesDialogInput('create-species-family', 'Chrysobalanaceae')
+    const save = document.querySelector<HTMLButtonElement>(
+      '.v-overlay--active [data-testid="save-created-species"]',
+    )
+    expect(save).not.toBeNull()
+    save!.click()
     await flushPromises()
   }
 
-  it('mostra a inclusão de espécie somente para ADMIN', async () => {
-    const { wrapper } = mountPage()
+  it('mostra a inclusão de espécie para ADMIN e MANAGER', async () => {
+    const employee = mountPage()
     await flushPromises()
-    expect(wrapper.find('[data-testid="create-species-option"]').exists()).toBe(false)
-    expect(wrapper.text()).toContain('Solicite a inclusão ao administrador')
-    wrapper.unmount()
+    expect(employee.wrapper.text()).toContain('Solicite a inclusão ao administrador')
+    expect(employee.wrapper.findComponent({ name: 'TreeSpeciesPicker' }).props('canCreate')).toBe(false)
+    employee.wrapper.unmount()
 
     const admin = mountPage('ADMIN')
     await flushPromises()
-    const vm = admin.wrapper.vm as unknown as { speciesMenu: boolean; speciesDialog: boolean }
-    vm.speciesMenu = true
-    await nextTick()
-    await flushPromises()
-    const action = document.querySelector<HTMLButtonElement>(
-      '[data-testid="create-species-option"]',
-    )
-    expect(action).not.toBeNull()
-    action!.click()
-    await nextTick()
-    expect(vm.speciesMenu).toBe(false)
-    expect(vm.speciesDialog).toBe(true)
+    await openSpeciesCreateDialog(admin.wrapper)
+    expect(document.querySelector('.v-overlay--active [data-testid="create-species-dialog"]')).not.toBeNull()
     admin.wrapper.unmount()
+
+    const manager = mountPage('MANAGER')
+    await flushPromises()
+    await openSpeciesCreateDialog(manager.wrapper)
+    expect(document.querySelector('.v-overlay--active [data-testid="create-species-dialog"]')).not.toBeNull()
+    manager.wrapper.unmount()
   })
 
   it('carrega as páginas seguintes para disponibilizar todo o catálogo', async () => {
@@ -352,19 +364,62 @@ describe('TreeRegistrationPage', () => {
     expect((wrapper.vm as unknown as { form: { speciesId: string } }).form.speciesId).toBe('sp-new')
   })
 
+  it('permite ao gestor criar espécie mesmo sem município configurado', async () => {
+    get.mockImplementation((url: string) => {
+      if (url === '/species') return Promise.resolve({ data: species })
+      if (url === '/users/me/profile') {
+        return Promise.resolve({ data: { organization: { id: 'company-1' } } })
+      }
+      if (url === '/organizations/company-1') {
+        return Promise.resolve({ data: { id: 'company-1' } })
+      }
+      return Promise.reject(new Error(`GET inesperado: ${url}`))
+    })
+    post.mockResolvedValueOnce({
+      data: { id: 'sp-new', commonName: 'Oiticica', scientificName: 'Licania rigida' },
+    })
+    const { wrapper } = mountPage('MANAGER')
+    await flushPromises()
+    await createSpecies(wrapper)
+
+    expect(post).toHaveBeenCalledWith('/species', {
+      commonName: 'Oiticica',
+      scientificName: 'Licania rigida',
+      family: 'Chrysobalanaceae',
+    })
+    expect((wrapper.vm as unknown as { form: { speciesId: string } }).form.speciesId).toBe('sp-new')
+    expect(wrapper.find('[data-testid="municipality-boundary-load-error"]').exists()).toBe(true)
+  })
+
+  it('identifica duplicata retornada pela API e mantém os dados do diálogo', async () => {
+    post.mockRejectedValueOnce({
+      response: { status: 409, data: { message: 'Espécie já cadastrada.' } },
+    })
+    const { wrapper } = mountPage('MANAGER')
+    await flushPromises()
+    await createSpecies(wrapper)
+
+    const dialog = document.querySelector('.v-overlay--active [data-testid="create-species-dialog"]')
+    expect(dialog).not.toBeNull()
+    expect(dialog?.textContent).toContain('já foi cadastrada')
+    expect((dialog?.querySelector('[data-testid="create-species-common-name"] input') as HTMLInputElement)?.value)
+      .toBe('Oiticica')
+    expect((dialog?.querySelector('[data-testid="create-species-scientific-name"] input') as HTMLInputElement)?.value)
+      .toBe('Licania rigida')
+    expect((dialog?.querySelector('[data-testid="create-species-family"] input') as HTMLInputElement)?.value)
+      .toBe('Chrysobalanaceae')
+  })
+
   it('preserva os dados do diálogo e informa falha da API', async () => {
     post.mockRejectedValueOnce(new Error('Falha de rede'))
     const { wrapper } = mountPage('ADMIN')
     await flushPromises()
     await createSpecies(wrapper)
-    const vm = wrapper.vm as unknown as {
-      speciesDialog: boolean
-      speciesError: string
-      newSpecies: { commonName: string }
-    }
-    expect(vm.speciesDialog).toBe(true)
-    expect(vm.speciesError).not.toBe('')
-    expect(vm.newSpecies.commonName).toBe('Oiticica')
+    const dialog = document.querySelector('.v-overlay--active [data-testid="create-species-dialog"]')
+    expect(dialog).not.toBeNull()
+    expect(dialog?.textContent).toContain('Falha de conexão')
+    expect((dialog?.querySelector('[data-testid="create-species-common-name"] input') as HTMLInputElement)?.value)
+      .toBe('Oiticica')
   })
 
   it('reconhece espécie duplicada antes de enviar', async () => {
@@ -729,17 +784,40 @@ describe('TreeRegistrationPage', () => {
       expect(vm.successMessage).toBe('')
     })
 
-    it('orienta a usar o mapa quando a API não devolve o id da árvore', async () => {
-      post.mockResolvedValueOnce({ status: 201, data: {} })
+    it('preserva os dados e a chave quando a API não devolve o id da árvore', async () => {
+      post
+        .mockResolvedValueOnce({ status: 201, data: {} })
+        .mockResolvedValueOnce({ status: 201, data: { id: 'tree-retry' } })
+        .mockResolvedValueOnce({ status: 201, data: { id: 'measurement-retry' } })
       const { wrapper } = mountPage()
       await flushPromises()
 
       await fillAndSubmit(wrapper, { height: '4', canopyWidth: '1' })
 
-      const vm = wrapper.vm as unknown as MeasurementVm
+      const vm = wrapper.vm as unknown as MeasurementVm & {
+        form: { speciesId: string; latitude: string; longitude: string; height: string; canopyWidth: string }
+        errorMessage: string
+        treeSaved: boolean
+      }
       expect(post).toHaveBeenCalledTimes(1)
-      expect(vm.warningMessage).toContain('Registrar medição')
+      expect(vm.errorMessage).toContain('não confirmou o cadastro')
+      expect(vm.form).toMatchObject({
+        speciesId: 'sp-2',
+        latitude: '-3.7319',
+        longitude: '-38.5267',
+        height: '4',
+        canopyWidth: '1',
+      })
+      expect(vm.treeSaved).toBe(false)
       expect(vm.pendingMeasurement).toBeNull()
+
+      const firstAttemptKey = post.mock.calls[0]?.[2]?.headers?.['Idempotency-Key']
+      await fillAndSubmit(wrapper, { height: '4', canopyWidth: '1' })
+
+      expect(post).toHaveBeenCalledTimes(3)
+      expect(post.mock.calls[1]?.[2]?.headers?.['Idempotency-Key']).toBe(firstAttemptKey)
+      expect(vm.treeSaved).toBe(true)
+      expect(vm.form.height).toBe('')
     })
 
     it('preserva a medição digitada quando o cadastro da árvore falha', async () => {

@@ -1,0 +1,9 @@
+{
+  "surface": "Gerenciar árvores · diálogo de arquivamento",
+  "purpose": "Revisar os efeitos do arquivamento sem esconder o contexto da lista e confirmar o motivo informado.",
+  "audience": "Gestores que mantêm o inventário de árvores da própria empresa.",
+  "primaryAction": "Arquivar árvore depois de revisar identificação, coordenadas e serviços pendentes.",
+  "layout": "Painel lateral à direita em desktop e folha inferior rolável em telas estreitas.",
+  "targetViewports": ["1440x900", "390x844"],
+  "referenceObservation": "A captura fornecida mostrava um diálogo central largo, ocupando quase toda a tela estreita e cobrindo o mapa."
+}

@@ -308,6 +308,17 @@ export default defineComponent({
     },
     getPostLoginRoute(user: LoginResponse['user']): string {
       if (user.role === 'USER' && user.managerRequest) return '/cadastro/solicitacao'
+
+      const redirect = this.$route.query.redirect
+      if (typeof redirect === 'string') {
+        const [path, query = ''] = redirect.split('?')
+        if (path === '/verify-email') return path
+        if (path === '/accept-invitation') {
+          const token = new URLSearchParams(query).get('token')
+          if (token) return `${path}?token=${encodeURIComponent(token)}`
+        }
+      }
+
       return `/${user.role.toLowerCase()}`
     },
     cancelGoogleLink() {

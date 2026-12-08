@@ -28,6 +28,18 @@ const router = createRouter({
           component: () => import('@/pages/LoginPage.vue'),
         },
         {
+          path: 'accept-invitation',
+          name: 'AcceptInvitation',
+          meta: { public: true },
+          component: () => import('@/pages/AcceptInvitationPage.vue'),
+        },
+        {
+          path: 'verify-email',
+          name: 'VerifyEmail',
+          meta: { public: true },
+          component: () => import('@/pages/EmailVerificationPage.vue'),
+        },
+        {
           path: 'cadastro',
           name: 'Register',
           meta: { public: true },
@@ -183,6 +195,11 @@ const router = createRouter({
               path: 'trees/new',
               name: 'ManagerTreeRegistration',
               component: () => import('@/pages/TreeRegistrationPage.vue'),
+            },
+            {
+              path: 'trees',
+              name: 'ManagerTrees',
+              component: () => import('@/pages/ManagerTreesPage.vue'),
             },
             {
               path: 'routes/daily',

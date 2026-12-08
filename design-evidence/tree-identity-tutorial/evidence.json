@@ -1,0 +1,60 @@
+{
+  "contract": "docs/SDD-mapa-cadastro-rota-diaria.md:20,28,35,112-115 — field operators identify a tree by common and scientific names, and the five-step tutorial makes its safe practice explicit before the first map tap.",
+  "targetViewports": ["390x844", "1440x900"],
+  "accessibility": {
+    "status": "pass",
+    "evidence": "Chromium reached the tutorial close control with Shift+Tab from the skip action and confirmed :focus-visible. The guide exposes a labeled region and a note role; tree identity is text, not color-only, and the close analysis action has an accessible name."
+  },
+  "responsive": {
+    "status": "pass",
+    "evidence": "Rendered the guided-tour first step at 390x844 and 1440x900. Rendered the tree drawer at both widths; Playwright confirmed the common-name title and scientific name remain visible and do not overlap the close button on mobile."
+  },
+  "contentStates": {
+    "loading": {
+      "status": "not-applicable",
+      "reason": "The change does not alter loading behavior for the tree detail or map."
+    },
+    "empty": {
+      "status": "pass",
+      "evidence": "A tree with no scientific-name value keeps its common name and displays the explicit fallback “Não informada”."
+    },
+    "error": {
+      "status": "not-applicable",
+      "reason": "The change does not alter API error handling or retry actions."
+    },
+    "partial": {
+      "status": "pass",
+      "evidence": "When the lazy detail response lacks the species object, the drawer retains names already parsed from the map marker; missing scientific names remain explicit."
+    },
+    "success": {
+      "status": "pass",
+      "evidence": "Playwright completed the simulated tutorial with zero POST during practice, then confirmed the real save after closing the guide."
+    },
+    "permission": {
+      "status": "not-applicable",
+      "reason": "No role, company, or municipality permission behavior changes in this task."
+    }
+  },
+  "renderedEvidence": [
+    {
+      "viewport": "390x844",
+      "artifact": "tutorial-first-step-mobile.png",
+      "observation": "The first step says exactly what to tap and shows the safe-practice note before the map interaction; the skip remains available as a quieter secondary action. The test fixture blocks map-base tiles."
+    },
+    {
+      "viewport": "1440x900",
+      "artifact": "tutorial-first-step-desktop.png",
+      "observation": "The instruction card sits beside the highlighted map point and registration panel; the safe-practice note remains visible. The test fixture blocks map-base tiles."
+    },
+    {
+      "viewport": "1440x900",
+      "artifact": "tree-analysis-desktop.png",
+      "observation": "The common name is the prominent drawer heading, with a separate scientific-name label and tree ID below it. The test fixture blocks map-base tiles."
+    },
+    {
+      "viewport": "390x844",
+      "artifact": "tree-analysis-mobile.png",
+      "observation": "The common and scientific names wrap within the drawer header and remain clear of its close button."
+    }
+  ]
+}

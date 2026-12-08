@@ -1,0 +1,55 @@
+{
+  "contract": "contract.json#surface",
+  "targetViewports": ["1440x900", "390x844"],
+  "accessibility": {
+    "status": "pass",
+    "evidence": "No navegador, o diálogo foi encontrado pelo nome acessível, o foco inicial caiu no campo obrigatório de motivo, o botão de fechar tem nome e alvo de 44×44 px, e o conteúdo informa o estado de carregamento e erros por role status/alert."
+  },
+  "responsive": {
+    "status": "pass",
+    "evidence": "Em 1440×900 o painel mede 448 px e fica alinhado à direita; em 390×844 vira folha inferior de 390 px alinhada ao rodapé, com rolagem interna e sem overflow horizontal visível."
+  },
+  "contentStates": {
+    "loading": {
+      "status": "pass",
+      "evidence": "A requisição de prévia foi retida no teste e o texto Revisando árvore e serviços pendentes apareceu antes da resposta simulada."
+    },
+    "empty": {
+      "status": "not-applicable",
+      "reason": "O diálogo só abre para uma árvore existente; a lista vazia pertence à tela de inventário, fora deste contrato visual."
+    },
+    "error": {
+      "status": "pass",
+      "evidence": "Uma resposta simulada 503 mostrou o alerta da prévia dentro do painel sem fechar a tela nem perder o contexto."
+    },
+    "partial": {
+      "status": "not-applicable",
+      "reason": "A API de prévia entrega a identificação, a versão e a contagem pendente juntas; falha de carga é apresentada como erro."
+    },
+    "success": {
+      "status": "pass",
+      "evidence": "Com motivo preenchido, o envio simulado arquivou a árvore, mostrou confirmação de sucesso e registrou a mutação para atualizar o mapa ao retornar."
+    },
+    "permission": {
+      "status": "pass",
+      "evidence": "A captura foi aberta com perfil MANAGER; a suíte de guarda de rotas também verifica o redirecionamento de USER ao tentar acessar rotas de MANAGER."
+    }
+  },
+  "renderedEvidence": [
+    {
+      "viewport": "1440x900",
+      "artifact": "desktop-archive-drawer-1440x900.png",
+      "observation": "O painel fica à direita, deixa a lista reconhecível sob o backdrop e apresenta coordenadas, serviços pendentes, motivo e ações numa coluna rolável."
+    },
+    {
+      "viewport": "390x844",
+      "artifact": "mobile-archive-sheet-390x844.png",
+      "observation": "A confirmação ancora no rodapé como folha inferior, mantém botões largos e permite rolar o conteúdo sem ultrapassar a largura do aparelho."
+    },
+    {
+      "viewport": "1440x900",
+      "artifact": "error-preview-1440x900.png",
+      "observation": "A falha de prévia aparece como alerta âmbar dentro do painel e mantém o botão de fechar disponível."
+    }
+  ]
+}

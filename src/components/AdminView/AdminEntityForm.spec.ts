@@ -7,10 +7,11 @@ import * as directives from 'vuetify/directives'
 import { routerKey } from 'vue-router'
 import AdminEntityForm from './AdminEntityForm.vue'
 const post = vi.fn()
+const get = vi.fn()
 vi.mock('@/plugins/apiConnect', () => ({
   apiConnect: {
     post: (...args: unknown[]) => post(...args),
-    get: vi.fn().mockResolvedValue({ data: [] }),
+    get: (...args: unknown[]) => get(...args),
   },
 }))
 globalThis.ResizeObserver ||= class {
@@ -19,10 +20,10 @@ globalThis.ResizeObserver ||= class {
   disconnect() {}
 }
 const vuetify = createVuetify({ components, directives })
-function mountForm() {
+function mountForm(kind: 'company' | 'manager' = 'manager') {
   const push = vi.fn()
   const wrapper = mount(AdminEntityForm, {
-    props: { kind: 'manager' },
+    props: { kind },
     global: {
       plugins: [vuetify],
       provide: { [routerKey as symbol]: { push } },
@@ -32,7 +33,18 @@ function mountForm() {
   return { wrapper, push }
 }
 type FormVm = {
-  fields: { name: string; email: string; cpf: string; phone: string; password: string }
+  fields: {
+    name: string
+    taxId: string
+    managerIds: string[]
+    email: string
+    cpf: string
+    phone: string
+    password: string
+    organizationId: string | null
+    isOutsourced: boolean
+    isActive: boolean
+  }
   save: () => Promise<void>
 }
 async function fill(wrapper: ReturnType<typeof mountForm>['wrapper']) {
@@ -49,6 +61,7 @@ async function fill(wrapper: ReturnType<typeof mountForm>['wrapper']) {
 }
 beforeEach(() => {
   post.mockReset()
+  get.mockReset().mockResolvedValue({ data: [] })
 })
 describe('Cadastro administrativo de gestor', () => {
   it('usa o endpoint administrativo e envia o perfil MANAGER, sem cadastro público', async () => {
@@ -75,6 +88,51 @@ describe('Cadastro administrativo de gestor', () => {
     expect(wrapper.text()).toContain('E-mail já cadastrado.')
     expect(vm.fields.name).toBe('Teste de cadastro')
     expect(push).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('cria uma empresa com vários gestores vinculados', async () => {
+    get.mockResolvedValue({
+      data: [
+        { id: 'manager-1', name: 'Gestor Um', isActive: true, organizationId: null },
+        { id: 'manager-2', name: 'Gestor Dois', isActive: true, organizationId: null },
+      ],
+    })
+    post.mockResolvedValue({ data: { id: 'company-1' } })
+    const { wrapper, push } = mountForm('company')
+    await flushPromises()
+    const vm = wrapper.vm as unknown as FormVm
+    Object.assign(vm.fields, {
+      name: 'Empresa Teste',
+      taxId: '12.345.678/0001-90',
+      managerIds: ['manager-1', 'manager-2'],
+      isActive: true,
+    })
+    await nextTick()
+    await vm.save()
+    await flushPromises()
+
+    expect(post).toHaveBeenCalledWith('/organizations', expect.objectContaining({
+      managerId: 'manager-1',
+      managerIds: ['manager-1', 'manager-2'],
+    }))
+    expect(push).toHaveBeenCalledWith('/admin/companies')
+    wrapper.unmount()
+  })
+
+  it('vincula um novo gestor à empresa selecionada no cadastro', async () => {
+    get.mockResolvedValue({ data: [{ id: 'company-1', name: 'Empresa Teste', isActive: true }] })
+    post.mockResolvedValue({ data: { id: 'manager-1' } })
+    const { wrapper } = mountForm('manager')
+    await flushPromises()
+    const vm = await fill(wrapper)
+    vm.fields.organizationId = 'company-1'
+    await vm.save()
+
+    expect(post).toHaveBeenCalledWith('/users', expect.objectContaining({
+      role: 'MANAGER',
+      organizationId: 'company-1',
+    }))
     wrapper.unmount()
   })
 })

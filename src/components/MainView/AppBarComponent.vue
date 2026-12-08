@@ -268,6 +268,7 @@ const MENUS: Record<string, MenuItem[]> = {
     { title: 'Painel', icon: 'mdi-view-dashboard', to: '/manager' },
     { title: 'Município', icon: 'mdi-map-marker-radius-outline', to: '/manager/municipality' },
     { title: 'Funcionários', icon: 'mdi-account-group', to: '/manager/employees' },
+    { title: 'Gerenciar árvores', icon: 'mdi-tree-outline', to: '/manager/trees' },
     { title: 'Cadastrar árvore', icon: 'mdi-tree', to: '/manager/trees/new' },
     { title: 'Rotas', icon: 'mdi-map-marker-path', to: '/manager/routes/daily' },
     { title: 'Relatórios', icon: 'mdi-file-chart', to: '/manager/reports' },

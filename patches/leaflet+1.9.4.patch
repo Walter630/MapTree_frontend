@@ -1,0 +1,54 @@
+diff --git a/node_modules/leaflet/dist/leaflet-src.esm.js b/node_modules/leaflet/dist/leaflet-src.esm.js
+index 8f91d5d..1e14e74 100644
+--- a/node_modules/leaflet/dist/leaflet-src.esm.js
++++ b/node_modules/leaflet/dist/leaflet-src.esm.js
+@@ -4518,7 +4518,12 @@ var Map = Evented.extend({
+ 			// Fired before mouse click on the map (sometimes useful when you
+ 			// want something to happen on click before any existing click
+ 			// handlers start running).
+-			var synth = extend({}, e);
++			var synth = {};
++			for (var key in e) {
++				if (key !== 'mozPressure' && key !== 'mozInputSource') {
++					synth[key] = e[key];
++				}
++			}
+ 			synth.type = 'preclick';
+ 			this._fireDOMEvent(synth, synth.type, canvasTargets);
+ 		}
+diff --git a/node_modules/leaflet/dist/leaflet-src.js b/node_modules/leaflet/dist/leaflet-src.js
+index 90f6db3..48cda0d 100644
+--- a/node_modules/leaflet/dist/leaflet-src.js
++++ b/node_modules/leaflet/dist/leaflet-src.js
+@@ -4524,7 +4524,12 @@
+   			// Fired before mouse click on the map (sometimes useful when you
+   			// want something to happen on click before any existing click
+   			// handlers start running).
+-  			var synth = extend({}, e);
++			var synth = {};
++			for (var key in e) {
++				if (key !== 'mozPressure' && key !== 'mozInputSource') {
++					synth[key] = e[key];
++				}
++			}
+   			synth.type = 'preclick';
+   			this._fireDOMEvent(synth, synth.type, canvasTargets);
+   		}
+diff --git a/node_modules/leaflet/src/map/Map.js b/node_modules/leaflet/src/map/Map.js
+index cb7fbcf..18d9650 100644
+--- a/node_modules/leaflet/src/map/Map.js
++++ b/node_modules/leaflet/src/map/Map.js
+@@ -1411,7 +1411,12 @@ export var Map = Evented.extend({
+ 			// Fired before mouse click on the map (sometimes useful when you
+ 			// want something to happen on click before any existing click
+ 			// handlers start running).
+-			var synth = Util.extend({}, e);
++			var synth = {};
++			for (var key in e) {
++				if (key !== 'mozPressure' && key !== 'mozInputSource') {
++					synth[key] = e[key];
++				}
++			}
+ 			synth.type = 'preclick';
+ 			this._fireDOMEvent(synth, synth.type, canvasTargets);
+ 		}

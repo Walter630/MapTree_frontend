@@ -282,7 +282,9 @@ export async function loadTileData(coord: TileCoord): Promise<TileData | null> {
     return tileData
   } catch (err) {
     console.error(`Erro ao carregar tile ${key}:`, err)
-    tileData.loading = false
+    // Falha de rede não é um tile vazio. Remover do cache permite repetir
+    // a consulta no próximo movimento do mapa.
+    TILE_CACHE.delete(key)
     return null
   }
 }

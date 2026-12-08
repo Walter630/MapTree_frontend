@@ -14,12 +14,12 @@ async function login(page: Page) {
   if (!email || !password)
     throw new Error('Configure E2E_EMAIL e E2E_PASSWORD com uma conta de teste antes de executar.')
   await page.goto('/login')
-  await page.getByPlaceholder('Digite seu email').fill(email)
-  await page.getByPlaceholder('Digite sua senha').fill(password)
+  await page.getByRole('textbox', { name: 'E-mail' }).fill(email)
+  await page.getByRole('textbox', { name: 'Senha' }).fill(password)
   const responsePromise = page.waitForResponse(
     (response) => response.request().method() === 'POST' && endpoint(response.url(), '/auth/login'),
   )
-  await page.getByRole('button', { name: 'entrar', exact: true }).click()
+  await page.getByRole('button', { name: 'Entrar', exact: true }).click()
   const response = await responsePromise
   expect(response.status(), 'O login da conta de teste deve ser aceito').toBe(201)
   await expect(page).toHaveURL(/\/(user|manager|admin)\/?$/)
@@ -43,9 +43,9 @@ async function invalidateAccessToken(page: Page) {
 
 test('a página de login fica disponível no ambiente escolhido', async ({ page }) => {
   await page.goto('/login')
-  await expect(page.getByPlaceholder('Digite seu email')).toBeVisible()
-  await expect(page.getByPlaceholder('Digite sua senha')).toBeVisible()
-  await expect(page.getByRole('button', { name: 'entrar', exact: true })).toBeVisible()
+  await expect(page.getByRole('textbox', { name: 'E-mail' })).toBeVisible()
+  await expect(page.getByRole('textbox', { name: 'Senha' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Entrar', exact: true })).toBeVisible()
 })
 
 test.describe('Sessão autenticada no navegador real', () => {

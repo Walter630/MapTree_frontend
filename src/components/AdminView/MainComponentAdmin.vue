@@ -37,7 +37,8 @@ const filteredCompanies = computed(() => {
   const term = (search.value || '').trim().toLocaleLowerCase('pt-BR')
   return companies.value
     .filter((company) => {
-      const matchesText = [company.name, company.taxId, company.manager?.name || ''].some((value) =>
+      const managerNames = company.managers?.map((manager) => manager.name).join(', ')
+      const matchesText = [company.name, company.taxId, managerNames || company.manager?.name || ''].some((value) =>
         value.toLocaleLowerCase('pt-BR').includes(term),
       )
       return (
@@ -285,7 +286,7 @@ onMounted(loadDashboard)
               <thead>
                 <tr>
                   <th scope="col">Empresa</th>
-                  <th scope="col">Gestor responsável</th>
+                  <th scope="col">Gestores vinculados</th>
                   <th scope="col">Status</th>
                 </tr>
               </thead>
@@ -295,7 +296,7 @@ onMounted(loadDashboard)
                     <strong>{{ company.name }}</strong
                     ><span>{{ formatDate(company.createdAt) }}</span>
                   </td>
-                  <td>{{ company.manager?.name || 'Sem gestor vinculado' }}</td>
+                  <td>{{ company.managers?.map((manager) => manager.name).join(', ') || company.manager?.name || 'Sem gestor vinculado' }}</td>
                   <td>
                     <v-chip
                       size="small"
@@ -381,6 +382,13 @@ onMounted(loadDashboard)
               <v-icon size="20">mdi-lightning-bolt-outline</v-icon>Acesso rápido
             </h2>
           </div>
+          <router-link to="/admin/map?openTreeCsvImport=true">
+            <span class="shortcut-icon"><v-icon>mdi-file-delimited-outline</v-icon></span>
+            <div>
+              <strong>Importar árvores via CSV</strong><span>Envie um CSV MapTree IA para adicionar árvores ao mapa</span>
+            </div>
+            <v-icon size="19">mdi-chevron-right</v-icon>
+          </router-link>
           <router-link to="/admin/routes/daily"
             ><span class="shortcut-icon"><v-icon>mdi-map-marker-path</v-icon></span>
             <div>
@@ -416,8 +424,8 @@ onMounted(loadDashboard)
       <div class="maintenance-grid">
         <article class="panel tool-card">
           <span class="tool-icon"><v-icon size="25">mdi-database-import-outline</v-icon></span>
-          <h3>Importar dados externos</h3>
-          <p>Sincronize os dados disponibilizados pela integração de árvores.</p>
+          <h3>Sincronizar dados externos</h3>
+          <p>Atualize árvores disponibilizadas pela integração automática.</p>
           <v-btn
             variant="tonal"
             color="blue-darken-2"
@@ -425,7 +433,7 @@ onMounted(loadDashboard)
             :loading="importLoading"
             :disabled="cleanupLoading || loading"
             @click="importExternalData"
-            >Importar dados</v-btn
+            >Sincronizar dados</v-btn
           >
         </article>
         <article class="panel tool-card">

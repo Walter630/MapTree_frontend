@@ -13,6 +13,10 @@ const organizations = [
     isActive: true,
     createdAt: '2025-01-01T12:00:00Z',
     manager: { id: 'manager', name: 'Maria' },
+    managers: [
+      { id: 'manager', name: 'Maria' },
+      { id: 'manager-2', name: 'João' },
+    ],
   },
   {
     id: 'newer',
@@ -96,6 +100,10 @@ describe('Painel administrativo', () => {
     expect(rows[0]!.text()).toContain('Empresa Nova')
     expect(rows[0]!.text()).toContain('01/11/2026')
     expect(rows[1]!.text()).toContain('Empresa Antiga')
+    expect(rows[1]!.text()).toContain('Maria, João')
+    expect(wrapper.get('a[href="/admin/map?openTreeCsvImport=true"]').text()).toContain(
+      'Importar localidade por CSV',
+    )
     wrapper.unmount()
   })
   it('busca por empresa e gestor e distingue lista vazia de resultado não encontrado', async () => {

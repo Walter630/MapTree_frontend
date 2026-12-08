@@ -27,10 +27,31 @@ export interface TreeApiRecord {
   soilStatus?: string
   soil?: Soil & { vigor?: string }
   solo?: Soil[]
-  aiPrediction?: AiPrediction | null
+  aiPrediction?: (AiPrediction & { soil?: Soil }) | null
   measurements?: Measurement[]
   maintenanceSchedule?: MaintenanceSchedule[]
   nestObservations?: { quantity: number; estimatedAgeYears?: number; averageSizeCm?: number }[]
+}
+
+export type ManagedTreeStatus = 'ACTIVE' | 'ARCHIVED' | 'INSPECTION_PENDING'
+
+export interface ManagedTreeRecord extends TreeApiRecord {
+  updatedAt: string | Date
+  archivedAt?: string | Date | null
+  inspectionPending?: boolean
+}
+
+export interface ManagedTreeListResponse {
+  items: ManagedTreeRecord[]
+  total: number
+  page: number
+  limit: number
+}
+
+export interface TreeArchivePreview {
+  tree: ManagedTreeRecord
+  pendingServicesCount: number
+  updatedAt: string | Date
 }
 
 export interface ScheduleApiRecord {
