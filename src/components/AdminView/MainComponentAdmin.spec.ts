@@ -102,7 +102,7 @@ describe('Painel administrativo', () => {
     expect(rows[1]!.text()).toContain('Empresa Antiga')
     expect(rows[1]!.text()).toContain('Maria, João')
     expect(wrapper.get('a[href="/admin/map?openTreeCsvImport=true"]').text()).toContain(
-      'Importar localidade por CSV',
+      'Importar árvores via CSV',
     )
     wrapper.unmount()
   })

@@ -31,7 +31,7 @@ let searchTimer: ReturnType<typeof setTimeout> | undefined
 
 const archiveDialog = ref<HTMLDialogElement | null>(null)
 const archiveReasonInput = ref<HTMLTextAreaElement | null>(null)
-const archiveTree = ref<ManagedTreeRecord | null>(null)
+let archivePreviewRequest = 0
 const archivePreview = ref<TreeArchivePreview | null>(null)
 const archiveReason = ref('')
 const archiveLoading = ref(false)
@@ -154,37 +154,53 @@ function showDialog(dialog: HTMLDialogElement | null) {
   else dialog.setAttribute('open', '')
 }
 
-async function loadArchivePreview(tree: ManagedTreeRecord) {
+function refreshUnavailableTree(treeId: string) {
+  queueTreeMapMutation(treeId, 'REFRESH')
+  archivePreview.value = null
+  archiveError.value = 'Esta árvore não está mais disponível para arquivamento. Volte ao mapa para ver os dados atualizados.'
+}
+
+async function loadArchivePreview(treeId: string) {
+  const request = ++archivePreviewRequest
+  archivePreview.value = null
   archiveLoading.value = true
   archiveError.value = ''
   try {
     const { data } = await apiConnect.get<TreeArchivePreview>(
-      `/trees/${encodeURIComponent(tree.id)}/archive-preview`,
+      `/trees/${encodeURIComponent(treeId)}/archive-preview`,
     )
-    archiveTree.value = data.tree
+    if (request !== archivePreviewRequest) return false
+    if (data.tree?.id !== treeId) {
+      archiveError.value = 'A prévia não corresponde à árvore selecionada. Reabra a revisão.'
+      return false
+    }
     archivePreview.value = data
     archiveLoading.value = false
     await nextTick()
-    archiveReasonInput.value?.focus()
+    if (request === archivePreviewRequest) archiveReasonInput.value?.focus()
+    return true
   } catch (error) {
-    archiveError.value = apiMessage(error, 'Não foi possível revisar esta árvore.')
+    if (request !== archivePreviewRequest) return false
+    if (apiStatus(error) === 404 || apiStatus(error) === 409) {
+      refreshUnavailableTree(treeId)
+    } else {
+      archiveError.value = apiMessage(error, 'Não foi possível revisar esta árvore.')
+    }
+    return false
   } finally {
-    archiveLoading.value = false
+    if (request === archivePreviewRequest) archiveLoading.value = false
   }
 }
 
-async function openArchive(tree: ManagedTreeRecord) {
-  archiveTree.value = tree
-  archivePreview.value = null
+async function openArchive(treeId: string) {
   archiveReason.value = ''
-  archiveError.value = ''
   showDialog(archiveDialog.value)
-  await loadArchivePreview(tree)
+  await loadArchivePreview(treeId)
 }
 
 async function confirmArchive() {
   const preview = archivePreview.value
-  const tree = archiveTree.value
+  const tree = preview?.tree
   const reason = archiveReason.value.trim()
   if (!preview || !tree || !reason || archiveSaving.value) return
 
@@ -202,8 +218,11 @@ async function confirmArchive() {
     await load()
   } catch (error) {
     if (apiStatus(error) === 409) {
-      await loadArchivePreview(tree)
-      archiveError.value = 'A árvore ou os serviços mudaram desde a revisão. Confira a prévia atualizada antes de confirmar.'
+      if (await loadArchivePreview(tree.id)) {
+        archiveError.value = 'A árvore ou os serviços mudaram desde a revisão. Confira a prévia atualizada antes de confirmar.'
+      }
+    } else if (apiStatus(error) === 404) {
+      refreshUnavailableTree(tree.id)
     } else {
       archiveError.value = apiMessage(error, 'Não foi possível arquivar a árvore. Seus dados foram mantidos.')
     }
@@ -291,7 +310,8 @@ function formatPoint(tree: ManagedTreeRecord) {
 
 function onDialogClose(dialogName: 'archive' | 'restore' | 'location') {
   if (dialogName === 'archive') {
-    archiveTree.value = null
+    archivePreviewRequest += 1
+    archiveLoading.value = false
     archivePreview.value = null
     archiveReason.value = ''
     archiveError.value = ''
@@ -309,10 +329,7 @@ onMounted(async () => {
   const archiveTreeId = route.query.archiveTreeId
   if (typeof archiveTreeId !== 'string' || !archiveTreeId) return
   try {
-    const { data } = await apiConnect.get<ManagedTreeRecord>(`/trees/${encodeURIComponent(archiveTreeId)}`)
-    await openArchive(data)
-  } catch (error) {
-    errorMessage.value = apiMessage(error, 'Não foi possível abrir a revisão da árvore selecionada no mapa.')
+    await openArchive(archiveTreeId)
   } finally {
     await router.replace({ name: 'ManagerTrees' })
   }
@@ -380,7 +397,7 @@ onBeforeUnmount(() => {
             </div>
             <div class="tw:flex tw:flex-wrap tw:gap-2 lg:tw:shrink-0">
               <button v-if="!tree.archivedAt" type="button" class="inventory-action tw:min-h-10 tw:rounded-lg tw:border tw:border-mt-text-muted tw:bg-mt-surface tw:px-3 tw:text-sm tw:font-semibold tw:text-mt-ink tw:hover:bg-mt-surface-soft tw:focus-visible:outline-2 tw:focus-visible:outline-offset-2 tw:focus-visible:outline-mt-forest" @click="openLocation(tree)">Editar localização</button>
-              <button v-if="!tree.archivedAt" type="button" class="archive-action tw:min-h-10 tw:rounded-lg tw:border tw:px-3 tw:text-sm tw:font-semibold tw:focus-visible:outline-2 tw:focus-visible:outline-offset-2 tw:focus-visible:outline-mt-forest" @click="openArchive(tree)">Excluir do inventário</button>
+              <button v-if="!tree.archivedAt" type="button" class="archive-action tw:min-h-10 tw:rounded-lg tw:border tw:px-3 tw:text-sm tw:font-semibold tw:focus-visible:outline-2 tw:focus-visible:outline-offset-2 tw:focus-visible:outline-mt-forest" @click="openArchive(tree.id)">Excluir do inventário</button>
               <button v-else type="button" class="restore-action tw:min-h-10 tw:rounded-lg tw:px-4 tw:text-sm tw:font-semibold tw:focus-visible:outline-2 tw:focus-visible:outline-offset-2 tw:focus-visible:outline-mt-forest" @click="openRestore(tree)">Restaurar</button>
             </div>
           </li>
@@ -396,7 +413,7 @@ onBeforeUnmount(() => {
       </div>
     </section>
 
-    <dialog ref="archiveDialog" class="archive-dialog tw:border tw:border-mt-border tw:bg-mt-surface tw:p-0 tw:text-mt-ink tw:shadow-2xl" aria-labelledby="archive-dialog-title" @close="onDialogClose('archive')">
+    <dialog ref="archiveDialog" class="archive-dialog tw:border tw:border-mt-border tw:bg-mt-surface tw:p-0 tw:text-mt-ink tw:shadow-2xl" aria-labelledby="archive-dialog-title" @close="onDialogClose('archive')" @cancel="archiveSaving && $event.preventDefault()">
       <form class="tw:p-5 sm:tw:p-7" @submit.prevent="confirmArchive">
         <header class="tw:flex tw:items-start tw:justify-between tw:gap-4">
           <div class="tw:flex tw:items-center tw:gap-3">
