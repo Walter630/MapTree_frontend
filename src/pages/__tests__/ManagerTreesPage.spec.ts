@@ -97,6 +97,57 @@ describe('ManagerTreesPage', () => {
     expect(wrapper.text()).toContain('3')
   })
 
+  it('abre a revisão do mapa pelo ID do marcador, sem consultar o detalhe em separado', async () => {
+    mocks.route.query = { archiveTreeId: tree.id }
+    mocks.get
+      .mockResolvedValueOnce({ data: { ...listResponse.data, items: [], total: 0 } })
+      .mockResolvedValueOnce(preview)
+    const wrapper = mountPage()
+    await flushPromises()
+
+    expect(mocks.get.mock.calls.map(([path]) => path)).toEqual([
+      '/trees/inventory/manage',
+      '/trees/tree-101/archive-preview',
+    ])
+    expect(wrapper.get('dialog[aria-labelledby="archive-dialog-title"]').attributes('open')).toBeDefined()
+    expect(wrapper.find('textarea').exists()).toBe(true)
+    expect(mocks.replace).toHaveBeenCalledWith({ name: 'ManagerTrees' })
+    expect(mocks.post).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it.each([404, 409])('agenda atualização do mapa, sem marcar árvore arquivada, após HTTP %s da prévia', async (status) => {
+    mocks.route.query = { archiveTreeId: tree.id }
+    mocks.get.mockResolvedValueOnce(listResponse).mockRejectedValueOnce({ response: { status } })
+    const wrapper = mountPage()
+    await flushPromises()
+
+    const dialog = wrapper.get('dialog[aria-labelledby="archive-dialog-title"]')
+    expect(dialog.text()).toContain('Esta árvore não está mais disponível para arquivamento')
+    expect(dialog.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+    expect(mocks.post).not.toHaveBeenCalled()
+    expect(JSON.parse(window.sessionStorage.getItem('maptree:tree-map-mutations') ?? '[]')).toEqual([
+      { treeId: tree.id, action: 'REFRESH' },
+    ])
+    wrapper.unmount()
+  })
+
+  it('mantém a mensagem de permissão e não agenda atualização quando a prévia retorna 403', async () => {
+    mocks.route.query = { archiveTreeId: tree.id }
+    mocks.get.mockResolvedValueOnce(listResponse).mockRejectedValueOnce({
+      response: { status: 403, data: { message: 'Empresa inativa ou inacessível.' } },
+    })
+    const wrapper = mountPage()
+    await flushPromises()
+
+    const dialog = wrapper.get('dialog[aria-labelledby="archive-dialog-title"]')
+    expect(dialog.text()).toContain('Empresa inativa ou inacessível.')
+    expect(dialog.get('button[type="submit"]').attributes('disabled')).toBeDefined()
+    expect(mocks.post).not.toHaveBeenCalled()
+    expect(window.sessionStorage.getItem('maptree:tree-map-mutations')).toBeNull()
+    wrapper.unmount()
+  })
+
   it('restaura o mesmo registro com as coordenadas revisadas', async () => {
     const archivedTree = { ...tree, archivedAt: '2026-12-01T10:00:00.000Z' }
     mocks.get.mockResolvedValue({ data: { items: [archivedTree], total: 1, page: 1, limit: 50 } })

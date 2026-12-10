@@ -1131,7 +1131,9 @@ export default defineComponent({
       clearRegionPipelineCache()
       regionTrees.value = new Map()
       trees.value = filterArchivedMapTrees(trees.value, archivedTreeMapIds)
-      if (selectedTree.value && archivedTreeMapIds.has(selectedTree.value.id)) {
+      const selectedId = selectedTree.value?.id
+      if (selectedId && (archivedTreeMapIds.has(selectedId) ||
+        mutations.some(({ treeId, action }) => treeId === selectedId && action === 'REFRESH'))) {
         selectedTree.value = null
       }
       return mutations
@@ -4092,16 +4094,47 @@ export default defineComponent({
       importingIA.value = true
       try {
         const { data } = await apiConnect.importMapTreeCsvUpload(csvFile.value)
+        const otherSkipped = Math.max(
+          0,
+          data.skipped - data.skippedOutsideMunicipality - data.skippedInvalidCoordinates,
+        )
+        const reasons = [
+          data.skippedOutsideMunicipality
+            ? `${data.skippedOutsideMunicipality} fora do limite municipal`
+            : '',
+          data.skippedInvalidCoordinates
+            ? `${data.skippedInvalidCoordinates} com coordenadas inválidas`
+            : '',
+          otherSkipped ? `${otherSkipped} fora dos critérios de importação` : '',
+          data.errors ? `${data.errors} com erro de processamento` : '',
+        ].filter(Boolean)
+        if (data.imported === 0) {
+          notify(
+            `Nenhuma árvore importada. ${reasons.length ? reasons.join('; ') + '.' : 'Não há registros elegíveis no arquivo.'}`,
+            'warning',
+          )
+          return
+        }
         notify(
-          `Importação concluída: ${data.imported} árvores adicionadas; ${data.skippedOutsideMunicipality} fora do limite municipal e ${data.skippedInvalidCoordinates} com coordenadas inválidas foram ignoradas.`,
+          `${data.imported} árvore(s) adicionada(s).${reasons.length ? ' Linhas não importadas: ' + reasons.join('; ') + '.' : ''}`,
           'success',
         )
-        csvFile.value = null
-        importCsvMode.value = false
+        closeCsvImport()
         await refreshData(false, true)
       } catch (err) {
         console.error(err)
-        notify('Erro ao importar CSV', 'error')
+        const response = isAxiosError<{ message?: unknown }>(err) ? err.response : undefined
+        const message =
+          response && response.status >= 400 && response.status < 500
+            ? response.data?.message
+            : undefined
+        const detail =
+          typeof message === 'string'
+            ? message
+            : Array.isArray(message)
+              ? message.filter((item): item is string => typeof item === 'string').join(' ')
+              : ''
+        notify(detail.trim() || 'Não foi possível importar o CSV. Tente novamente.', 'error')
       } finally {
         importingIA.value = false
       }
@@ -4722,6 +4755,10 @@ export default defineComponent({
       await nextTick()
       isMapReactivating = false
 
+      if (followUserPosition.value && locationWatchId === null) startWatchingPosition()
+      if (refreshInterval) clearInterval(refreshInterval)
+      refreshInterval = setInterval(() => void refreshMapDataIfStale(), 300000)
+
       if (treeMapMutations.length) {
         hasMapActivatedBefore = true
         if (dailyRouteDate.value) {
@@ -4732,10 +4769,6 @@ export default defineComponent({
         }
         return
       }
-
-      if (followUserPosition.value && locationWatchId === null) startWatchingPosition()
-      if (refreshInterval) clearInterval(refreshInterval)
-      refreshInterval = setInterval(() => void refreshMapDataIfStale(), 300000)
 
       if (!hasMapActivatedBefore) {
         hasMapActivatedBefore = true
@@ -6878,7 +6911,7 @@ export default defineComponent({
         </v-card-title>
         <v-card-text>
           <p class="text-body-2 mb-4">
-            Selecione um CSV MapTree IA do seu computador. Cada registro válido vira um ponto de árvore; a importação não desenha o limite de uma localidade e não tem prévia. O arquivo pode ter até 10 MB.
+            Selecione um CSV MapTree IA ou um CSV de coordenadas no formato X,Y,Z,Name (X = longitude, Y = latitude). Pontos do CSV de coordenadas entram sem espécie identificada. A importação não desenha limites, não tem prévia e aceita arquivos de até 10 MB.
             <template v-if="isManagerProfile">
               As árvores serão vinculadas à empresa da sua conta. Só entram pontos dentro do limite municipal configurado para ela.
             </template>
@@ -6896,7 +6929,7 @@ export default defineComponent({
             prepend-icon="mdi-file-delimited-outline"
             clearable
             @update:model-value="setCsvFile"
-            hint="Formato MapTree IA com espécie, latitude e longitude."
+            hint="Formatos aceitos: MapTree IA ou X,Y,Z,Name."
             persistent-hint
           />
         </v-card-text>
