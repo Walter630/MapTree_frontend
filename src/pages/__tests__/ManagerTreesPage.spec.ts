@@ -6,7 +6,8 @@ const mocks = vi.hoisted(() => ({
   post: vi.fn(),
   patch: vi.fn(),
   replace: vi.fn(),
-  route: { query: {} as Record<string, string | string[]> },
+  push: vi.fn(),
+  route: { path: '/manager/trees', query: {} as Record<string, string | string[]> },
 }))
 
 vi.mock('@/plugins/apiConnect', () => ({
@@ -15,13 +16,15 @@ vi.mock('@/plugins/apiConnect', () => ({
 
 vi.mock('vue-router', () => ({
   useRoute: () => mocks.route,
-  useRouter: () => ({ replace: mocks.replace }),
+  useRouter: () => ({ replace: mocks.replace, push: mocks.push }),
 }))
 
 import ManagerTreesPage from '../ManagerTreesPage.vue'
 
 const tree = {
   id: 'tree-101',
+  createdById: 'manager-1',
+  isMine: true,
   updatedAt: '2026-12-02T12:00:00.000Z',
   latitude: -4.83333,
   longitude: -38.05,
@@ -49,6 +52,7 @@ describe('ManagerTreesPage', () => {
     vi.resetAllMocks()
     window.sessionStorage.clear()
     mocks.route.query = {}
+    mocks.route.path = '/manager/trees'
     mocks.get.mockResolvedValue(listResponse)
   })
 
@@ -75,6 +79,38 @@ describe('ManagerTreesPage', () => {
     })
     expect(window.sessionStorage.getItem('maptree:tree-map-mutations')).toContain('ARCHIVED')
     expect(wrapper.text()).toContain('pode restaurá-la')
+  })
+
+  it('separa a Base MapTree dos cadastros da empresa', async () => {
+    const wrapper = mountPage()
+    await flushPromises()
+    expect(mocks.get).toHaveBeenCalledWith('/trees/inventory/manage', expect.objectContaining({
+      params: expect.objectContaining({ scope: 'COMPANY' }),
+    }))
+
+    await buttonByName(wrapper, 'Base MapTree').trigger('click')
+    await flushPromises()
+    expect(mocks.get).toHaveBeenLastCalledWith('/trees/inventory/manage', expect.objectContaining({
+      params: expect.objectContaining({ scope: 'MAPTREE' }),
+    }))
+  })
+
+  it('permite corrigir nome e espécie apenas da árvore cadastrada pelo gestor', async () => {
+    const wrapper = mountPage()
+    await flushPromises()
+    await buttonByName(wrapper, 'Editar nome e espécie').trigger('click')
+
+    expect(mocks.push).toHaveBeenCalledWith({
+      name: 'ManagerTreeEdit',
+      params: { treeId: tree.id },
+    })
+
+    mocks.get.mockResolvedValueOnce({
+      data: { ...listResponse.data, items: [{ ...tree, isMine: false }] },
+    })
+    const otherManagerTree = mountPage()
+    await flushPromises()
+    expect(otherManagerTree.findAll('button').some((button) => button.text().trim() === 'Editar nome e espécie')).toBe(false)
   })
 
   it('atualiza a prévia e exige nova revisão após conflito de versão', async () => {

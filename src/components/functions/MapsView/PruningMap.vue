@@ -1,7 +1,9 @@
 <script lang="ts">
 import type { TreeApiRecord } from '@/types/treeApi'
 import { isAxiosError } from 'axios'
-import { NEST_ICON, speciesIcon } from '@/utils/speciesDisplay'
+import { NEST_ICON, speciesIcon, TREE_MARKER_SIZE_OPTIONS } from '@/utils/speciesDisplay'
+import { createTreeClusterIcon, createTreeSpeciesMarkerIcon } from '@/utils/treeMarkerIcons'
+import { useTreeMarkerPreference } from '@/utils/treeMarkerPreference'
 import {
   defineAsyncComponent,
   defineComponent,
@@ -23,10 +25,11 @@ import 'leaflet/dist/leaflet.css'
 import 'leaflet.markercluster'
 import 'leaflet.markercluster/dist/MarkerCluster.css'
 import 'leaflet.markercluster/dist/MarkerCluster.Default.css'
-import { apiConnect, type Measurement, type TreeWithAi } from '@/plugins/apiConnect'
+import { apiConnect, type Measurement, type TreeMapOriginFilter, type TreeWithAi } from '@/plugins/apiConnect'
 import TreeFieldMeasurement from '@/components/functions/TreeFieldMeasurement.vue'
 import TreeRegistrationCard, { type TreeRegistrationDraft } from '@/components/functions/MapsView/TreeRegistrationCard.vue'
-import type { TreeSpeciesOption } from '@/components/shared/TreeSpeciesPicker.vue'
+import type { AdminMunicipalitySelection } from '@/components/shared/AdminMunicipalityPicker.vue'
+import TreeSpeciesPicker, { type TreeSpeciesOption } from '@/components/shared/TreeSpeciesPicker.vue'
 import type { DailyRouteStopSnapshot } from '@/utils/dailyRouteStorage'
 import { getDailyRouteSchedules, getPendingMapStops } from '@/utils/dailyRouteSchedules'
 import 'leaflet-routing-machine'
@@ -53,6 +56,9 @@ import { getDensestTreeMapCluster, uniqueTreeMapPoints } from '@/utils/treeMapVi
 import { selectTreeMapTrees, type TreeMapQuickFilter } from '@/utils/treeMapSelection'
 import { clearTreeCreateAttemptKey, getTreeCreateAttemptKey } from '@/utils/treeCreateAttempt'
 import { getApiErrorMessage } from '@/utils/apiError'
+import { canEditTreeIdentity } from '@/utils/treeEditPermissions'
+import { canReviewTreeMunicipality } from '@/utils/treeMunicipalityReviewAccess'
+import { canChooseTreeRegistrationPoint } from '@/utils/treeRegistrationMapTap'
 import {
   applyTreeMapMutationsToIds,
   consumeTreeMapMutations,
@@ -140,7 +146,18 @@ const TreeAiStats = defineAsyncComponent(() => import('@/components/functions/Tr
 
 interface TreeOnMap {
   id: string
+  name?: string
+  speciesId?: string
   createdById?: string
+  source?: string
+  isMine?: boolean
+  canReviewMunicipality?: boolean
+  canConfirmMunicipality?: boolean
+  reviewState?: string
+  verificationStatus?: string
+  municipalityCode?: string | null
+  reviewedAt?: string | null
+  reviewedById?: string | null
   updatedAt?: string
   latitude: number
   longitude: number
@@ -370,11 +387,16 @@ function getStatusCfg(status: string): StatusInfo {
 
 export default defineComponent({
   name: 'PruningMap',
-  components: { TreeAiStats, TreeFieldMeasurement, TreeRegistrationCard },
+  components: { TreeAiStats, TreeFieldMeasurement, TreeRegistrationCard, TreeSpeciesPicker },
 
   setup() {
     const currentRoute = useRoute()
     const appStore = useAppStore()
+    const treeMarkerPreference = useTreeMarkerPreference(
+      computed(() => appStore.user?.id ?? null),
+    )
+    const treeMarkerSize = treeMarkerPreference.size
+    const setTreeMarkerSize = (value: unknown) => treeMarkerPreference.setSize(value)
     const isAdminProfile = computed(() => currentRoute.path.startsWith('/admin'))
     const isManagerProfile = computed(
       () => String(appStore.user?.role || '').toUpperCase() === 'MANAGER',
@@ -403,6 +425,7 @@ export default defineComponent({
     let treeClusterGroup: L.MarkerClusterGroup | null = null
     let searchPlaceMarker: L.Marker | null = null
     const treeMarkerCache = new Map<string, { marker: L.Marker; signature: string }>()
+    const treeMarkerBaseOrigins = new WeakMap<L.Marker, boolean>()
     let userMarker: L.Marker | null = null
     let userAccuracyCircle: L.Circle | null = null
     let powerLinesLayer: L.LayerGroup | null = null
@@ -529,7 +552,7 @@ export default defineComponent({
       const place = selectedMapPlace.value
       if (!place) return []
       const center = L.latLng(place.latitude, place.longitude)
-      return trees.value
+      return uniqueTreeMapPoints(trees.value)
         .filter((tree) => !tree.isDemoData && center.distanceTo([tree.latitude, tree.longitude]) <= 750)
         .sort((a, b) => center.distanceTo([a.latitude, a.longitude]) - center.distanceTo([b.latitude, b.longitude]))
         .slice(0, 5)
@@ -537,14 +560,32 @@ export default defineComponent({
     const isMobile = ref(window.innerWidth <= 768)
     const sidebarOpen = ref(false)
     const requestedFilter = currentRoute.query.treeMapFilter
+    const requestedOrigin = currentRoute.query.treeMapOrigin
     const activeFilter = ref<TreeMapQuickFilter>(
       requestedFilter === 'CRITICAL' || requestedFilter === 'TO_PRUNE' ? requestedFilter : 'ALL',
+    )
+    const treeOriginFilter = ref<TreeMapOriginFilter>(
+      requestedOrigin === 'MAPTREE' || requestedOrigin === 'MINE' ? requestedOrigin : 'ALL',
     )
     const mapStyle = ref<'street' | 'satellite'>('street')
     const snackbar = ref(false)
     const snackbarText = ref('')
     const snackbarColor = ref('success')
     const selectedTree = ref<TreeOnMap | null>(null)
+    const confirmingMunicipalityTreeId = ref<string | null>(null)
+    const treeIdentityEditOpen = ref(false)
+    const treeIdentityEditingTreeId = ref<string | null>(null)
+    const treeIdentityName = ref('')
+    const treeIdentitySpeciesId = ref('')
+    const treeIdentityUpdatedAt = ref('')
+    const treeIdentitySpeciesOptions = ref<TreeSpeciesOption[]>([])
+    const treeIdentitySpeciesLoading = ref(false)
+    const treeIdentityLoading = ref(false)
+    const treeIdentitySaving = ref(false)
+    const treeIdentityError = ref('')
+    const treeSpeciesCatalog = ref<TreeSpeciesOption[]>([])
+    let treeIdentityEditRequest = 0
+    let treeSpeciesCatalogRequest: Promise<TreeSpeciesOption[]> | null = null
     const locationEditTree = ref<TreeOnMap | null>(null)
     const locationDraft = ref<{ latitude: number; longitude: number } | null>(null)
     const locationOriginalPosition = ref<{ latitude: number; longitude: number } | null>(null)
@@ -612,6 +653,8 @@ export default defineComponent({
     let treeRegistrationMarker: L.Marker | null = null
     const quickTreeMunicipalityGeometry = ref<MunicipalityGeometry | null>(null)
     const quickTreeMunicipalityName = ref('')
+    const quickTreeMunicipalityCode = ref('')
+    const quickTreeMunicipalityUf = ref('')
     const quickTreeBoundaryLoading = ref(false)
     const quickTreeBoundaryError = ref('')
     const quickTreeBoundaryNeedsManager = ref(false)
@@ -672,7 +715,7 @@ export default defineComponent({
     const quickTreeCanManageSpecies = computed(() =>
       appStore.user?.role === 'ADMIN' || appStore.user?.role === 'MANAGER',
     )
-    const quickTreeRequiresMunicipalityBoundary = computed(() => !quickTreeIsAdmin.value)
+    const quickTreeRequiresMunicipalityBoundary = computed(() => !quickTreeTutorialPractice.value)
     const quickTreeCanConfigureMunicipality = computed(() => appStore.user?.role === 'MANAGER')
     const quickTreeSpecies = ref<QuickTreeSpecies[]>([])
     const quickTreeSpeciesId = ref('')
@@ -693,6 +736,7 @@ export default defineComponent({
       status: string
       vigor: string
       age?: string
+      municipalityCode?: string
     } | null>(null)
     const quickTreePendingMeasurement = ref<{ height: number; canopyWidth: number } | null>(null)
     const selectedQuickTreeSpecies = computed(
@@ -712,7 +756,8 @@ export default defineComponent({
       !quickTreeRequiresMunicipalityBoundary.value ||
       (!quickTreeBoundaryLoading.value &&
         !quickTreeBoundaryError.value &&
-        Boolean(quickTreeMunicipalityGeometry.value)),
+        Boolean(quickTreeMunicipalityGeometry.value) &&
+        (!quickTreeIsAdmin.value || Boolean(quickTreeMunicipalityCode.value))),
     )
     const quickTreeTutorialCanAdvance = computed(() => {
       if (quickTreeTutorialStep.value === 0) {
@@ -926,6 +971,13 @@ export default defineComponent({
         }
       }
       if (quickTreeSpeciesPrompt.value && !selectedQuickTreeSpecies.value) return null
+      if (quickTreeIsAdmin.value && !quickTreeMunicipalityCode.value) {
+        return {
+          message: 'Selecione a UF e o município IBGE antes de salvar na Base MapTree.',
+          tone: 'info',
+          icon: 'mdi-map-marker-radius-outline',
+        }
+      }
       if (
         quickTreeRequiresMunicipalityBoundary.value &&
         quickTreeBoundaryNeedsManager.value
@@ -1208,6 +1260,8 @@ export default defineComponent({
         'ALL',
         selectedSpecies.value === 'all' ? treeDensityDimension.value : 'species',
         selectedSpecies.value === 'all' ? treeDensityCategory.value : selectedSpecies.value,
+        treeOriginFilter.value,
+        appStore.user?.id,
       ),
     )
     const filteredTrees = computed(() =>
@@ -1216,11 +1270,18 @@ export default defineComponent({
         activeFilter.value,
         selectedSpecies.value === 'all' ? treeDensityDimension.value : 'species',
         selectedSpecies.value === 'all' ? treeDensityCategory.value : selectedSpecies.value,
+        treeOriginFilter.value,
+        appStore.user?.id,
       ),
     )
     const statusFilteredTrees = computed(() =>
-      densityTrees.value.filter(
-        (tree) => activeFilter.value === 'ALL' || tree.status === activeFilter.value,
+      selectTreeMapTrees(
+        densityTrees.value,
+        activeFilter.value,
+        treeDensityDimension.value,
+        'all',
+        treeOriginFilter.value,
+        appStore.user?.id,
       ),
     )
     const treeDensityCategories = computed(() =>
@@ -1262,6 +1323,38 @@ export default defineComponent({
     // Refs reativas para bounds do mapa (para tornar visibleTreeCount reativo)
     const mapBounds = ref<L.LatLngBounds | null>(null)
     const mapZoom = ref<number>(DEFAULT_ZOOM)
+    const mapStylePreview = computed(() => {
+      const center = mapBounds.value?.getCenter()
+      const latitude = Math.max(-85.05112878, Math.min(85.05112878, center?.lat ?? DEFAULT_LAT))
+      const longitude = Math.max(-180, Math.min(180, center?.lng ?? DEFAULT_LNG))
+      const zoom = Math.max(13, Math.min(17, Math.round(mapZoom.value)))
+      const worldSize = 2 ** zoom
+      const tileX = Math.max(
+        0,
+        Math.min(worldSize - 1, Math.floor(((longitude + 180) / 360) * worldSize)),
+      )
+      const latitudeRadians = (latitude * Math.PI) / 180
+      const tileY = Math.max(
+        0,
+        Math.min(
+          worldSize - 1,
+          Math.floor(
+            ((1 - Math.asinh(Math.tan(latitudeRadians)) / Math.PI) / 2) * worldSize,
+          ),
+        ),
+      )
+      const imageUrl =
+        mapStyle.value === 'street'
+          ? `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${zoom}/${tileY}/${tileX}`
+          : `https://a.tile.openstreetmap.org/${zoom}/${tileX}/${tileY}.png`
+
+      return {
+        backgroundImage: `linear-gradient(180deg, rgb(0 0 0 / 5%) 20%, rgb(0 0 0 / 58%) 100%), url("${imageUrl}")`,
+        label: mapStyle.value === 'street' ? 'Satélite' : 'Mapa',
+        attribution:
+          mapStyle.value === 'street' ? '© Esri' : '© OpenStreetMap contributors',
+      }
+    })
 
     // Contador de árvores visíveis na tela (bounds atual do mapa).
     // Os bounds só mudam no 'moveend', não a cada frame. Conta com loop simples, sem alocar
@@ -1418,25 +1511,19 @@ export default defineComponent({
     watch(dailyRouteDate, loadDailyRoute)
 
     /* ---------- Ícones ---------- */
-    const createTreeIcon = (status: string, species: string): L.DivIcon => {
+    const createTreeIcon = (
+      status: string,
+      commonName: string,
+      scientificName: string,
+      source?: string | null,
+    ): L.DivIcon => {
       const cfg = getStatusCfg(status)
-      return L.divIcon({
-        html: `<div style="
-          background: linear-gradient(135deg, ${cfg.bg}, ${cfg.border});
-          border: 2px solid white;
-          border-radius: 50% 50% 50% 0;
-          width: 100%; height: 100%;
-          display: flex; align-items: center; justify-content: center;
-          transform: rotate(-45deg);
-          box-shadow: -3px 3px 8px rgba(0,0,0,0.4);
-          cursor: pointer; transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
-        " onmouseover="this.style.transform='rotate(-45deg) scale(1.15)'" onmouseout="this.style.transform='rotate(-45deg) scale(1)'">
-          <span aria-hidden="true" style="transform: rotate(45deg); font-size: 18px; filter: drop-shadow(0 1px 2px rgba(0,0,0,0.4));">${speciesIcon(species)}</span>
-        </div>`,
-        iconSize: [38, 38],
-        iconAnchor: [19, 38],
-        popupAnchor: [0, -38],
-        className: 'tree-icon-marker',
+      return createTreeSpeciesMarkerIcon({
+        commonName,
+        scientificName,
+        source,
+        statusColor: cfg.border,
+        size: treeMarkerSize.value,
       })
     }
 
@@ -1507,7 +1594,22 @@ export default defineComponent({
 
       return {
         id: t.id,
+        name: t.name || undefined,
+        speciesId: t.idSpecies || t.speciesId || t.species?.id || undefined,
         createdById: t.createdById || undefined,
+        source: t.source,
+        isMine: t.isMine ?? Boolean(appStore.user?.id && t.createdById === appStore.user.id),
+        canReviewMunicipality: t.canReviewMunicipality,
+        canConfirmMunicipality: t.canConfirmMunicipality,
+        reviewState: t.reviewState,
+        verificationStatus: t.verificationStatus,
+        municipalityCode: t.municipalityCode,
+        reviewedAt: t.reviewedAt
+          ? t.reviewedAt instanceof Date
+            ? t.reviewedAt.toISOString()
+            : String(t.reviewedAt)
+          : null,
+        reviewedById: t.reviewedById ?? null,
         updatedAt: t.updatedAt
           ? t.updatedAt instanceof Date
             ? t.updatedAt.toISOString()
@@ -1580,6 +1682,8 @@ export default defineComponent({
           userLng.value,
           loadRadius.value,
           limit,
+          false,
+          treeOriginFilter.value,
         )
         if (isDestroyed || !isMapActive || activationId !== mapActivationId) return
         treeDataError.value = ''
@@ -1676,6 +1780,7 @@ export default defineComponent({
           west,
           TREE_MAP_BOUNDS_LIMIT,
           controller.signal,
+          treeOriginFilter.value,
         )
         if (
           requestId !== boundsRequestId || isDestroyed || !isMapActive ||
@@ -1786,7 +1891,7 @@ export default defineComponent({
 
         try {
           // Primeiro tenta o endpoint específico de cidade
-          const cityRes = await apiConnect.getTreesByCity(region.id, 10000)
+          const cityRes = await apiConnect.getTreesByCity(region.id, 10000, treeOriginFilter.value)
           regionTreeList = (cityRes.data.trees || [])
             .map((t: TreeApiRecord) => parseTreeData(t))
             .filter((t): t is TreeOnMap => t !== null)
@@ -1799,6 +1904,8 @@ export default defineComponent({
             region.bounds.east,
             region.bounds.west,
             10000,
+            undefined,
+            treeOriginFilter.value,
           )
           regionTreeList = (res.data || [])
             .map((t: TreeApiRecord) => parseTreeData(t))
@@ -1851,7 +1958,7 @@ export default defineComponent({
       const activationId = mapActivationId
 
       try {
-        const res = await apiConnect.getCityStats(regionObj.id)
+        const res = await apiConnect.getCityStats(regionObj.id, treeOriginFilter.value)
         if (isDestroyed || !isMapActive || activationId !== mapActivationId) return null
         const stats = res.data
         cityStats.value = stats
@@ -1919,12 +2026,12 @@ export default defineComponent({
         for (const tileCoord of visibleTiles.slice(0, 20)) {
           if (isDestroyed || !isMapActive || activationId !== mapActivationId) return false
           // Máximo 20 tiles por vez (aumentado para grandes volumes)
-          const tileKey = getTileKey(tileCoord)
+          const tileKey = getTileKey(tileCoord, treeOriginFilter.value)
 
           // Pula se já está em cache
           if (tileCache.value.has(tileKey)) continue
 
-          const tileData = await loadTileData(tileCoord)
+          const tileData = await loadTileData(tileCoord, treeOriginFilter.value)
           if (isDestroyed || !isMapActive || activationId !== mapActivationId) return false
           if (!tileData || !tileData.trees) {
             tileLoadFailed = true
@@ -1947,7 +2054,7 @@ export default defineComponent({
           return false
         }
 
-        const visibleTileKeys = new Set(visibleTiles.slice(0, 20).map((tile) => getTileKey(tile)))
+        const visibleTileKeys = new Set(visibleTiles.slice(0, 20).map((tile) => getTileKey(tile, treeOriginFilter.value)))
         for (const cachedTileKey of tileCache.value.keys()) {
           if (!visibleTileKeys.has(cachedTileKey)) tileCache.value.delete(cachedTileKey)
         }
@@ -2137,10 +2244,10 @@ export default defineComponent({
         }
         if (existing) treeClusterGroup!.removeLayer(existing.marker)
 
-        const icon = createTreeIcon(t.status, t.speciesName)
+        const icon = createTreeIcon(t.status, t.speciesName, t.scientificName, t.source)
         const marker = L.marker([t.latitude, t.longitude], {
           icon,
-          title: t.speciesName,
+          title: t.name ? `${t.name} · ${t.speciesName}` : t.speciesName,
           alt: t.speciesName,
           keyboard: true,
         })
@@ -2148,7 +2255,8 @@ export default defineComponent({
           const element = marker.getElement()
           if (!element) return
           element.setAttribute('role', 'button')
-          element.setAttribute('aria-label', `Analisar ${t.speciesName}, identificação ${t.id}`)
+          const originLabel = t.source === 'MAPTREE' ? ', Base MapTree' : ''
+          element.setAttribute('aria-label', `Analisar ${t.name || t.speciesName}, espécie ${t.speciesName}, identificação ${t.id}${originLabel}`)
           element.tabIndex = 0
           element.addEventListener('keydown', (event) => {
             if (event.key !== ' ') return
@@ -2160,6 +2268,7 @@ export default defineComponent({
         marker.on('contextmenu', () => void openAiDrawer(t))
 
         markersArray.push(marker)
+        treeMarkerBaseOrigins.set(marker, t.source === 'MAPTREE')
         treeMarkerCache.set(t.id, { marker, signature })
       })
       if (markersArray.length) treeClusterGroup.addLayers(markersArray)
@@ -2168,6 +2277,15 @@ export default defineComponent({
     const renderTreeDensity = () => {
       const heatVisible = showTreeDensityLayer.value && !dailyRouteDate.value
       treeDensityLayer?.setLatLngs(heatVisible ? treeDensityHeatPoints.value : [])
+    }
+
+    const refreshTreeMarkerIcons = () => {
+      for (const tree of filteredTrees.value) {
+        if (tree.id === locationEditTree.value?.id) continue
+        const marker = treeMarkerCache.get(tree.id)?.marker
+        marker?.setIcon(createTreeIcon(tree.status, tree.speciesName, tree.scientificName, tree.source))
+      }
+      treeClusterGroup?.refreshClusters()
     }
 
     const drawPowerLines = () => {
@@ -2374,6 +2492,7 @@ export default defineComponent({
           })
             .slice(0, 100)
         : []
+      savedMapTrees.value = uniqueTreeMapPoints(savedMapTrees.value)
     }
 
     watch(mapPreferenceScope, loadMapPreferences, { immediate: true })
@@ -3017,6 +3136,12 @@ export default defineComponent({
       const activationId = mapActivationId
       quickTreeBoundaryError.value = ''
       quickTreeBoundaryNeedsManager.value = false
+      if (quickTreeIsAdmin.value) {
+        if (quickTreeMunicipalityGeometry.value) {
+          drawQuickTreeMunicipalityLayer(quickTreeMunicipalityGeometry.value, fitBounds)
+        }
+        return
+      }
       if (quickTreeRequiresMunicipalityBoundary.value && quickTreeMunicipalityGeometry.value) {
         drawQuickTreeMunicipalityLayer(quickTreeMunicipalityGeometry.value, fitBounds)
         return
@@ -3037,6 +3162,7 @@ export default defineComponent({
         quickTreeOrganizationId.value = organizationId || appStore.user?.organizationId || ''
         quickTreeOrganizationName.value = profile.organization?.name?.trim() || ''
 
+        if (quickTreeIsAdmin.value) return
         if (!quickTreeRequiresMunicipalityBoundary.value) return
         if (!organizationId) {
           quickTreeBoundaryNeedsManager.value = true
@@ -3089,6 +3215,29 @@ export default defineComponent({
             checkQuickTreeTutorial()
           }
         }
+      }
+    }
+
+    const updateQuickTreeMunicipality = (value: AdminMunicipalitySelection | null) => {
+      quickTreeMunicipalityCode.value = value?.code ?? ''
+      quickTreeMunicipalityUf.value = value?.uf ?? ''
+      quickTreeMunicipalityName.value = value
+        ? `${value.name} / ${value.uf}`
+        : ''
+      quickTreeMunicipalityGeometry.value = value?.geometry ?? null
+      quickTreeBoundaryError.value = ''
+      quickTreeBoundaryRejected.value = false
+      if (value) {
+        drawQuickTreeMunicipalityLayer(value.geometry)
+        const point = treeRegistrationPoint.value
+        if (point) {
+          setTreeRegistrationPoint(
+            L.latLng(point.lat, point.lng),
+            !isPointInsideMunicipality(point.lng, point.lat, value.geometry),
+          )
+        }
+      } else {
+        removeQuickTreeMunicipalityLayer()
       }
     }
 
@@ -3297,14 +3446,13 @@ export default defineComponent({
       if (quickTreeAttemptKey.value && quickTreeSaveError.value) {
         return
       }
-      if (quickTreeRequiresMunicipalityBoundary.value) {
-        if (quickTreeBoundaryLoading.value) {
-          return
-        }
-        if (quickTreeBoundaryError.value || !quickTreeMunicipalityGeometry.value) {
-          return
-        }
-      }
+      if (!canChooseTreeRegistrationPoint({
+        isAdmin: quickTreeIsAdmin.value,
+        requiresMunicipalityBoundary: quickTreeRequiresMunicipalityBoundary.value,
+        boundaryLoading: quickTreeBoundaryLoading.value,
+        boundaryError: quickTreeBoundaryError.value,
+        hasMunicipalityGeometry: Boolean(quickTreeMunicipalityGeometry.value),
+      })) return
       if (!isValidGeoPoint(point.lat, point.lng)) {
         return
       }
@@ -3326,10 +3474,13 @@ export default defineComponent({
       if (quickTreeSaving.value) return
       if (quickTreeTutorialPractice.value && quickTreeTutorialStep.value >= 3) return
       if (quickTreeAttemptKey.value && quickTreeSaveError.value) return
-      if (quickTreeRequiresMunicipalityBoundary.value) {
-        if (quickTreeBoundaryLoading.value) return
-        if (quickTreeBoundaryError.value || !quickTreeMunicipalityGeometry.value) return
-      }
+      if (!canChooseTreeRegistrationPoint({
+        isAdmin: quickTreeIsAdmin.value,
+        requiresMunicipalityBoundary: quickTreeRequiresMunicipalityBoundary.value,
+        boundaryLoading: quickTreeBoundaryLoading.value,
+        boundaryError: quickTreeBoundaryError.value,
+        hasMunicipalityGeometry: Boolean(quickTreeMunicipalityGeometry.value),
+      })) return
       if (!isValidGeoPoint(point.lat, point.lng)) return
 
       if (quickTreeFlowState.value === 'success') startAnotherQuickTree()
@@ -3474,6 +3625,9 @@ export default defineComponent({
           longitude: point.lng,
           status: isComplete ? completeTreeDraft.value.status : 'NORMAL',
           vigor: isComplete ? completeTreeDraft.value.vigor : 'GOOD',
+          ...(quickTreeIsAdmin.value && quickTreeMunicipalityCode.value
+            ? { sharedMunicipalityCode: quickTreeMunicipalityCode.value }
+            : {}),
           ...(isComplete && completeTreeDraft.value.age.trim()
             ? { age: new Date(`${completeTreeDraft.value.age.trim()}-01-01`).toISOString() }
             : {}),
@@ -3505,6 +3659,10 @@ export default defineComponent({
           id?: string
           createdById?: string
           soilStatus?: string
+          source?: string
+          isMine?: boolean
+          verificationStatus?: string
+          municipalityCode?: string | null
         }>(payload, key)
         if (typeof data?.id !== 'string' || !data.id.trim()) {
           throw new Error('A API não confirmou o identificador da árvore.')
@@ -3512,6 +3670,10 @@ export default defineComponent({
         const savedTree: TreeOnMap = {
           id: data.id,
           createdById: data.createdById || appStore.user?.id || undefined,
+          source: data.source || (quickTreeIsAdmin.value ? 'MAPTREE' : 'USER'),
+          isMine: data.isMine ?? true,
+          verificationStatus: data.verificationStatus || (quickTreeIsAdmin.value ? 'PENDING' : undefined),
+          municipalityCode: data.municipalityCode ?? (quickTreeIsAdmin.value ? quickTreeMunicipalityCode.value : null),
           latitude: payload.latitude,
           longitude: payload.longitude,
           status: payload.status,
@@ -3687,10 +3849,174 @@ export default defineComponent({
       })
     }
 
-    const canEditTree = (tree: TreeOnMap) =>
-      appStore.user?.role === 'USER' &&
-      Boolean(appStore.user.id) &&
-      tree.createdById === appStore.user.id
+    const canEditTree = (tree: TreeOnMap) => {
+      const user = appStore.user
+      return canEditTreeIdentity(user, tree)
+    }
+    const isManager = computed(() => appStore.user?.role === 'MANAGER')
+
+    const loadTreeSpeciesCatalog = async (): Promise<TreeSpeciesOption[]> => {
+      if (treeSpeciesCatalog.value.length) return treeSpeciesCatalog.value
+      if (!treeSpeciesCatalogRequest) {
+        treeSpeciesCatalogRequest = (async () => {
+          const catalog: TreeSpeciesOption[] = []
+          const pageSize = 100
+          for (let page = 1; ; page++) {
+            const response = await apiConnect.get<TreeSpeciesOption[]>('/species', {
+              params: { page, limit: pageSize },
+            })
+            const batch = response.data || []
+            catalog.push(...batch)
+            if (batch.length < pageSize) break
+          }
+          return catalog.sort((a, b) => a.commonName.localeCompare(b.commonName, 'pt-BR'))
+        })()
+      }
+
+      treeIdentitySpeciesLoading.value = true
+      try {
+        treeSpeciesCatalog.value = await treeSpeciesCatalogRequest
+        return treeSpeciesCatalog.value
+      } finally {
+        treeIdentitySpeciesLoading.value = false
+        treeSpeciesCatalogRequest = null
+      }
+    }
+
+    const closeTreeIdentityEditor = () => {
+      treeIdentityEditRequest++
+      treeIdentityEditOpen.value = false
+      treeIdentityEditingTreeId.value = null
+      treeIdentityLoading.value = false
+      treeIdentityError.value = ''
+    }
+
+    const beginTreeIdentityEdit = async (tree: TreeOnMap) => {
+      if (!isManager.value || !canEditTree(tree) || treeIdentityLoading.value || treeIdentitySaving.value) return
+
+      const request = ++treeIdentityEditRequest
+      treeIdentityEditingTreeId.value = tree.id
+      treeIdentityEditOpen.value = true
+      treeIdentityName.value = tree.name || ''
+      treeIdentitySpeciesId.value = ''
+      treeIdentityUpdatedAt.value = ''
+      treeIdentitySpeciesOptions.value = []
+      treeIdentityError.value = ''
+      treeIdentityLoading.value = true
+
+      try {
+        const { data } = await apiConnect.get<TreeApiRecord>(`/trees/${encodeURIComponent(tree.id)}`)
+        if (request !== treeIdentityEditRequest || selectedTree.value?.id !== tree.id) return
+
+        const freshIdentity = {
+          ...tree,
+          createdById: data.createdById ?? tree.createdById,
+          isMine: data.isMine ?? tree.isMine,
+          source: data.source ?? tree.source,
+        }
+        if (!canEditTree(freshIdentity)) {
+          throw new Error('Somente o gestor que cadastrou esta árvore pode corrigir o nome e a espécie.')
+        }
+
+        const updatedAt = data.updatedAt instanceof Date
+          ? data.updatedAt.toISOString()
+          : data.updatedAt ? String(data.updatedAt) : ''
+        if (!updatedAt) throw new Error('A API não devolveu a versão atual da árvore. Feche e abra o painel novamente.')
+
+        const speciesId = data.idSpecies || data.speciesId || data.species?.id || ''
+        const currentSpecies = data.species?.commonName
+          ? {
+              id: data.species.id || speciesId,
+              commonName: data.species.commonName,
+              scientificName: data.species.scientificName,
+              family: data.species.family,
+            }
+          : undefined
+        treeIdentityName.value = data.name ?? tree.name ?? ''
+        treeIdentityUpdatedAt.value = updatedAt
+
+        const catalog = await loadTreeSpeciesCatalog()
+        if (request !== treeIdentityEditRequest || selectedTree.value?.id !== tree.id) return
+
+        treeIdentitySpeciesOptions.value = currentSpecies?.id && !catalog.some((item) => item.id === currentSpecies.id)
+          ? [currentSpecies, ...catalog]
+          : catalog
+        const normalizeSpecies = (value: string) => value
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .trim()
+          .toLocaleLowerCase('pt-BR')
+        treeIdentitySpeciesId.value = speciesId || (
+          currentSpecies
+            ? treeIdentitySpeciesOptions.value.find((item) =>
+                normalizeSpecies(item.commonName) === normalizeSpecies(currentSpecies.commonName),
+              )?.id || ''
+            : ''
+        )
+      } catch (error) {
+        if (request !== treeIdentityEditRequest) return
+        treeIdentityError.value = getApiErrorMessage(error, 'Não foi possível carregar os dados para editar esta árvore.')
+      } finally {
+        if (request === treeIdentityEditRequest) treeIdentityLoading.value = false
+      }
+    }
+
+    const saveTreeIdentityEdit = async () => {
+      const tree = selectedTree.value
+      const treeId = treeIdentityEditingTreeId.value
+      if (!tree || !treeId || tree.id !== treeId || treeIdentitySaving.value) return
+      if (!treeIdentitySpeciesId.value) {
+        treeIdentityError.value = 'Selecione uma espécie do catálogo.'
+        return
+      }
+      if (!treeIdentityUpdatedAt.value) {
+        treeIdentityError.value = 'Feche e abra novamente a edição para carregar a versão atual da árvore.'
+        return
+      }
+
+      treeIdentitySaving.value = true
+      treeIdentityError.value = ''
+      try {
+        const { data } = await apiConnect.patch<TreeApiRecord>(
+          `/trees/${encodeURIComponent(treeId)}`,
+          {
+            name: treeIdentityName.value.trim() || null,
+            idSpecies: treeIdentitySpeciesId.value,
+            expectedUpdatedAt: treeIdentityUpdatedAt.value,
+          },
+        )
+        const selectedSpecies = treeIdentitySpeciesOptions.value.find(
+          (species) => species.id === treeIdentitySpeciesId.value,
+        )
+        const savedTree = parseTreeData({
+          ...tree,
+          ...data,
+          idSpecies: data.idSpecies || treeIdentitySpeciesId.value,
+          updatedAt: data.updatedAt ?? tree.updatedAt,
+          species: {
+            ...data.species,
+            id: data.species?.id || treeIdentitySpeciesId.value,
+            commonName: data.species?.commonName || selectedSpecies?.commonName || tree.speciesName,
+            scientificName: data.species?.scientificName || selectedSpecies?.scientificName || tree.scientificName,
+            family: data.species?.family || selectedSpecies?.family || tree.family,
+          },
+        } as TreeApiRecord)
+        if (!savedTree) throw new Error('A API não confirmou a atualização da árvore.')
+
+        updateTreeCaches(savedTree)
+        renderTrees()
+        if (dailyRouteDate.value) void loadDailyRoute()
+        closeTreeIdentityEditor()
+        notify('Nome e espécie atualizados no mapa.', 'success')
+      } catch (error) {
+        const status = isAxiosError(error) ? error.response?.status : undefined
+        treeIdentityError.value = status === 409
+          ? 'A árvore foi atualizada por outra pessoa. Feche esta edição e abra novamente para carregar a versão atual.'
+          : getApiErrorMessage(error, 'Não foi possível salvar. O que você digitou continua no formulário.')
+      } finally {
+        treeIdentitySaving.value = false
+      }
+    }
 
     const canEditTreeLocation = (tree: TreeOnMap) => {
       const user = appStore.user
@@ -3710,6 +4036,45 @@ export default defineComponent({
         tileCache.value.set(tileId, replace(items))
       }
       if (selectedTree.value?.id === updatedTree.id) selectedTree.value = updatedTree
+    }
+
+    const canConfirmMunicipalityTree = (tree: TreeOnMap) =>
+      canReviewTreeMunicipality(appStore.user, tree)
+
+    const confirmMunicipalityTree = async (tree: TreeOnMap) => {
+      if (!canConfirmMunicipalityTree(tree) || confirmingMunicipalityTreeId.value) return
+      let municipalityCode = tree.municipalityCode?.trim() || ''
+      if (!municipalityCode) {
+        municipalityCode = window.prompt('Código IBGE do município após conferir este ponto:')?.trim() || ''
+      }
+      if (!municipalityCode) return
+      if (!/^\d{7}$/.test(municipalityCode)) {
+        notify('Informe um código IBGE de 7 dígitos.', 'warning')
+        return
+      }
+
+      confirmingMunicipalityTreeId.value = tree.id
+      try {
+        await apiConnect.patch(
+          `/tree-governance/admin/municipality-review/${encodeURIComponent(tree.id)}/confirm`,
+          { municipalityCode },
+        )
+        const confirmedTree: TreeOnMap = {
+          ...tree,
+          municipalityCode,
+          reviewState: 'CONFIRMED',
+          verificationStatus: 'CONFIRMED',
+          reviewedAt: new Date().toISOString(),
+          reviewedById: appStore.user?.id,
+        }
+        updateTreeCaches(confirmedTree)
+        renderTrees()
+        notify('Árvore confirmada neste ponto para todos os usuários.', 'success')
+      } catch (error) {
+        notify(getApiErrorMessage(error, 'Não foi possível confirmar esta árvore.'), 'error')
+      } finally {
+        confirmingMunicipalityTreeId.value = null
+      }
     }
 
     const scheduleTreeSoilRefresh = (
@@ -3777,7 +4142,12 @@ export default defineComponent({
         if (locationDragListener) marker.off('drag', locationDragListener)
         if (locationDragEndListener) marker.off('dragend', locationDragEndListener)
         marker.dragging?.disable()
-        if (locationOriginalIcon) marker.setIcon(locationOriginalIcon)
+        if (restoreOriginal && locationEditTree.value) {
+          const tree = locationEditTree.value
+          marker.setIcon(createTreeIcon(tree.status, tree.speciesName, tree.scientificName, tree.source))
+        } else if (locationOriginalIcon) {
+          marker.setIcon(locationOriginalIcon)
+        }
         marker.setZIndexOffset(locationOriginalZIndex)
       }
 
@@ -3938,15 +4308,17 @@ export default defineComponent({
 
     const openTreeEdit = (tree: TreeOnMap) => {
       const user = appStore.user
-      if (user?.role !== 'USER' || !user.id || tree.createdById !== user.id) return
+      if (!user || !canEditTree(tree)) return
 
-      const query: Record<string, string> = { returnMap: '/user/mapUser' }
+      const returnMap = user.role === 'MANAGER' ? '/manager/map' : '/user/mapUser'
+      const query: Record<string, string> = { returnMap }
       for (const key of [
         'treeMapLat',
         'treeMapLng',
         'treeMapZoom',
         'treeMapRegion',
         'treeMapFilter',
+        'treeMapOrigin',
         'treeMapDimension',
         'treeMapCategory',
         'treeMapHeat',
@@ -3961,13 +4333,14 @@ export default defineComponent({
         query.treeMapLng = String(center.lng)
         query.treeMapZoom = String(map.getZoom())
         query.treeMapFilter = activeFilter.value
+        query.treeMapOrigin = treeOriginFilter.value
         query.treeMapDimension = treeDensityDimension.value
         query.treeMapCategory = treeDensityCategory.value
         query.treeMapHeat = String(showTreeDensityLayer.value)
       }
 
       void router.push({
-        path: `/user/trees/${encodeURIComponent(tree.id)}/edit`,
+        path: `${user.role === 'MANAGER' ? '/manager' : '/user'}/trees/${encodeURIComponent(tree.id)}/edit`,
         query,
       })
     }
@@ -3979,6 +4352,25 @@ export default defineComponent({
       activeFilter.value = 'ALL'
       activeTab.value = 'arvores'
       sidebarOpen.value = true
+    }
+
+    const setTreeOriginFilter = (origin: TreeMapOriginFilter) => {
+      if (treeOriginFilter.value === origin) return
+      treeOriginFilter.value = origin
+      clearTreeLoadCache()
+      clearRegionPipelineCache()
+      regionTrees.value = new Map()
+      trees.value = []
+      const region = selectedRegion.value
+      if (region) {
+        void Promise.all([loadCityStats(region), fetchTreesByRegion(region, true, true)])
+      } else if (map) {
+        void fetchTreesInBounds(true, true)
+      }
+      void router.replace({
+        path: currentRoute.path,
+        query: { ...currentRoute.query, treeMapOrigin: origin },
+      })
     }
 
     const setSpeciesFilter = (speciesName: string) => {
@@ -4128,6 +4520,9 @@ export default defineComponent({
 
     const openAiDrawer = async (t: TreeOnMap, savedMeasurement?: Measurement) => {
       if (selectedMapPlace.value) clearSelectedMapPlace()
+      if (treeIdentityEditingTreeId.value && treeIdentityEditingTreeId.value !== t.id) {
+        closeTreeIdentityEditor()
+      }
       const request = ++treeDetailsRequest
       const activationId = mapActivationId
       const isCurrent = () =>
@@ -4237,6 +4632,7 @@ export default defineComponent({
     }
 
     const closeAiDrawer = () => {
+      closeTreeIdentityEditor()
       aiDrawerOpen.value = false
     }
 
@@ -4310,6 +4706,7 @@ export default defineComponent({
         renderTimeout = null
       }, 100)
     })
+    watch(treeMarkerSize, refreshTreeMarkerIcons)
     watch([showTreeDensityLayer, treeDensityHeatPoints, dailyRouteDate], renderTreeDensity)
     watch(dailyRouteVisible, () => {
       renderTrees()
@@ -4441,23 +4838,12 @@ export default defineComponent({
         disableClusteringAtZoom: 18,
         chunkedLoading: true,
         removeOutsideVisibleBounds: true,
-        iconCreateFunction: (cluster: L.MarkerCluster) => {
-          const count = cluster.getChildCount()
-          const size = count < 10 ? 40 : count < 50 ? 50 : 60
-          return L.divIcon({
-            html: `<div style="
-              background:linear-gradient(135deg,#173d2a,#245a39);
-              color:#fff;font-weight:700;font-size:14px;
-              border-radius:50%;width:100%;height:100%;
-              display:flex;align-items:center;justify-content:center;
-              gap:4px;
-              box-shadow:0 2px 10px rgba(0,0,0,0.3);
-              border:3px solid rgba(255,255,255,0.7);
-            "><i class="mdi mdi-tree" aria-hidden="true"></i><span>${count}</span></div>`,
-            className: 'tree-cluster-icon',
-            iconSize: [size, size],
-          })
-        },
+        iconCreateFunction: (cluster: L.MarkerCluster) =>
+          createTreeClusterIcon(
+            cluster.getChildCount(),
+            treeMarkerSize.value,
+            cluster.getAllChildMarkers().some((marker) => treeMarkerBaseOrigins.get(marker)),
+          ),
       })
       map.addLayer(treeClusterGroup)
       dailyRouteLayer = L.layerGroup().addTo(map)
@@ -4894,11 +5280,33 @@ export default defineComponent({
       openNearestTree,
       sidebarOpen,
       activeFilter,
+      treeOriginFilter,
+      setTreeOriginFilter,
       mapStyle,
+      mapStylePreview,
+      treeMarkerSize,
+      treeMarkerSizeOptions: TREE_MARKER_SIZE_OPTIONS,
+      setTreeMarkerSize,
       snackbar,
       snackbarText,
       snackbarColor,
       selectedTree,
+      confirmingMunicipalityTreeId,
+      canConfirmMunicipalityTree,
+      confirmMunicipalityTree,
+      treeIdentityEditOpen,
+      treeIdentityEditingTreeId,
+      treeIdentityName,
+      treeIdentitySpeciesId,
+      treeIdentityUpdatedAt,
+      treeIdentitySpeciesOptions,
+      treeIdentitySpeciesLoading,
+      treeIdentityLoading,
+      treeIdentitySaving,
+      treeIdentityError,
+      beginTreeIdentityEdit,
+      closeTreeIdentityEditor,
+      saveTreeIdentityEdit,
       beginTreeArchive,
       locationEditTree,
       locationLatitudeInput,
@@ -4939,6 +5347,7 @@ export default defineComponent({
       quickTreeFlowState,
       quickTreeRequiresMunicipalityBoundary,
       quickTreeMunicipalityName,
+      updateQuickTreeMunicipality,
       quickTreeOrganizationName,
       quickTreeBoundaryLoading,
       quickTreeBoundaryError,
@@ -5020,6 +5429,7 @@ export default defineComponent({
       closeAiDrawer,
       openTreePruning,
       openTreeEdit,
+      isManager,
       openTreeLocationEdit,
       canEditTree,
       canEditTreeLocation,
@@ -5339,6 +5749,7 @@ export default defineComponent({
       :is-mobile="isMobile"
       :session-count="quickTreeSessionCount"
       :municipality-name="quickTreeMunicipalityName"
+      :is-admin="quickTreeIsAdmin"
       :tutorial-practice="quickTreeTutorialPractice"
       :tutorial-open="quickTreeTutorialOpen"
       :tutorial-steps="quickTreeTutorialSteps"
@@ -5357,6 +5768,7 @@ export default defineComponent({
       @reload-boundary="loadQuickTreeMunicipalityBoundary"
       @configure-municipality="openQuickTreeMunicipalitySettings"
       @species-created="addQuickTreeSpecies"
+      @update:municipality="updateQuickTreeMunicipality"
     />
 
     <v-card
@@ -5449,7 +5861,7 @@ export default defineComponent({
               @click="openSavedMapTree(tree)"
             >
               <v-icon size="20">mdi-tree</v-icon>
-              <span><strong>{{ tree.speciesName }}</strong><small>{{ tree.address || 'Árvore salva' }}</small></span>
+              <span><strong>{{ tree.name || tree.speciesName }}</strong><small>{{ tree.name ? `Espécie: ${tree.speciesName}` : tree.address || 'Árvore salva' }}</small></span>
               <v-icon size="18">mdi-chevron-right</v-icon>
             </button>
           </div>
@@ -5543,7 +5955,7 @@ export default defineComponent({
         <p v-if="!nearbyTrees.length">Nenhuma árvore cadastrada perto deste local.</p>
         <button v-for="tree in nearbyTrees" :key="tree.id" type="button" @click="openNearestTree(tree)">
           <span class="map-place-details__nearby-icon">{{ speciesIcon(tree.speciesName) }}</span>
-          <span><strong>{{ tree.speciesName }}</strong><small>{{ tree.address || 'Endereço não informado' }}</small></span>
+          <span><strong>{{ tree.name || tree.speciesName }}</strong><small>{{ tree.name ? `Espécie: ${tree.speciesName}` : tree.address || 'Endereço não informado' }}</small></span>
           <v-icon size="18">mdi-chevron-right</v-icon>
         </button>
       </div>
@@ -5570,16 +5982,16 @@ export default defineComponent({
     >
       <div class="map-area-banner__copy">
         <strong>
-          {{ quickTreeOrganizationName || (quickTreeIsAdmin ? 'Área administrativa' : 'Empresa vinculada') }}
+          {{ quickTreeIsAdmin ? 'Base MapTree' : quickTreeOrganizationName || 'Empresa vinculada' }}
           <span aria-hidden="true">·</span>
-          {{ quickTreeIsAdmin ? 'Sem recorte municipal' : quickTreeMunicipalityName || (quickTreeBoundaryLoading ? 'Carregando município…' : 'Município não configurado') }}
+          {{ quickTreeIsAdmin ? quickTreeMunicipalityName || 'Selecione o município IBGE no cadastro' : quickTreeMunicipalityName || (quickTreeBoundaryLoading ? 'Carregando município…' : 'Município não configurado') }}
         </strong>
         <span
           :class="quickTreeBoundaryReady ? 'map-area-banner__ready' : 'map-area-banner__pending'"
           role="status"
           data-testid="map-area-status"
         >
-          {{ quickTreeIsAdmin ? 'Cadastro sem recorte municipal' : quickTreeBoundaryReady ? 'Área permitida para cadastro' : quickTreeBoundaryLoading ? 'Carregando limite oficial…' : quickTreeBoundaryError ? 'Limite indisponível' : 'Área de cadastro não configurada' }}
+          {{ quickTreeIsAdmin ? (quickTreeBoundaryReady ? 'Município IBGE validado' : 'Município IBGE obrigatório') : quickTreeBoundaryReady ? 'Área permitida para cadastro' : quickTreeBoundaryLoading ? 'Carregando limite oficial…' : quickTreeBoundaryError ? 'Limite indisponível' : 'Área de cadastro não configurada' }}
         </span>
         <span
           v-if="quickTreeBoundaryNeedsManager && !quickTreeCanConfigureMunicipality"
@@ -5591,7 +6003,15 @@ export default defineComponent({
           class="map-area-banner__pending"
         >Configure o município antes de cadastrar árvores.</span>
         <span
-          v-if="quickTreeBoundaryReady"
+          v-if="quickTreeIsAdmin && !quickTreeBoundaryReady"
+          class="map-area-banner__tap-instruction"
+          tabindex="-1"
+          data-testid="admin-map-tap-guidance"
+        >
+          Clique no local aproximado para abrir o cadastro, selecione UF e município IBGE no painel e confira o ponto antes de salvar.
+        </span>
+        <span
+          v-else-if="quickTreeBoundaryReady"
           class="map-area-banner__tap-instruction"
           tabindex="-1"
           data-testid="map-tap-instruction"
@@ -5636,6 +6056,34 @@ export default defineComponent({
     </v-card>
 
     <div class="main-filter-bar" aria-label="Filtros de árvores" data-testid="map-status-filters">
+      <div class="tree-origin-filter" role="group" aria-label="Filtrar cadastros por origem" data-testid="map-origin-filters">
+        <span class="tree-origin-filter__label"><v-icon size="14" aria-hidden="true">mdi-filter-variant</v-icon> Cadastros exibidos</span>
+        <v-btn-toggle
+          :model-value="treeOriginFilter"
+          mandatory
+          class="tree-origin-filter__toggle"
+          @update:model-value="setTreeOriginFilter"
+        >
+          <v-btn value="ALL" size="small" aria-label="Mostrar todas as árvores" title="Todas as árvores">
+            <v-icon start size="16" aria-hidden="true">mdi-map-marker-multiple-outline</v-icon>
+            <span>Todas</span>
+          </v-btn>
+          <v-btn value="MAPTREE" size="small" aria-label="Mostrar somente a Base MapTree" title="Base MapTree">
+            <span class="tree-origin-filter__badge" aria-hidden="true">M</span>
+            <span class="tree-origin-filter__full-label">Base MapTree</span>
+            <span class="tree-origin-filter__short-label">Base</span>
+          </v-btn>
+          <v-btn value="MINE" size="small" aria-label="Mostrar somente árvores cadastradas por mim" title="Cadastradas por mim">
+            <v-icon start size="16" aria-hidden="true">mdi-account-tree-outline</v-icon>
+            <span class="tree-origin-filter__full-label">Cadastradas por mim</span>
+            <span class="tree-origin-filter__short-label">Minhas</span>
+          </v-btn>
+        </v-btn-toggle>
+        <span class="tree-origin-filter__legend" aria-label="M identifica árvores da Base MapTree">
+          <span class="tree-origin-filter__badge" aria-hidden="true">M</span>
+          <span>= Base MapTree</span>
+        </span>
+      </div>
       <v-btn-toggle
         v-model="activeFilter"
         mandatory
@@ -5836,24 +6284,63 @@ export default defineComponent({
     </div>
 
     <div class="floating-actions-right" aria-label="Estilo do mapa" data-testid="floating-actions-right">
-      <div class="map-satellite-control">
-        <v-tooltip :text="mapStyle === 'street' ? 'Satélite' : 'Mapa'" location="left">
-          <template #activator="{ props }">
-            <v-btn
-              v-bind="props"
-              icon
-              variant="text"
-              class="map-tool-btn"
-              :aria-label="mapStyle === 'street' ? 'Mostrar satélite' : 'Mostrar mapa de ruas'"
-              data-testid="map-style-toggle"
-              @click="toggleMapStyle"
-            >
-              <v-icon>{{ mapStyle === 'street' ? 'mdi-satellite-variant' : 'mdi-map-outline' }}</v-icon>
-            </v-btn>
-          </template>
-        </v-tooltip>
-      </div>
+      <button
+        type="button"
+        class="map-style-preview"
+        :aria-label="mapStyle === 'street' ? 'Mostrar satélite' : 'Mostrar mapa de ruas'"
+        :aria-pressed="mapStyle === 'satellite'"
+        data-testid="map-style-toggle"
+        @click="toggleMapStyle"
+      >
+        <span
+          class="map-style-preview__image"
+          :style="{ backgroundImage: mapStylePreview.backgroundImage }"
+          aria-hidden="true"
+        />
+        <span class="map-style-preview__attribution" aria-hidden="true">
+          {{ mapStylePreview.attribution }}
+        </span>
+        <span class="map-style-preview__label">{{ mapStylePreview.label }}</span>
+      </button>
     </div>
+
+    <nav v-if="isMobile" class="map-mobile-bottom-nav" aria-label="Navegação do mapa">
+      <v-btn
+        class="map-mobile-bottom-nav__item"
+        variant="text"
+        :aria-pressed="!sidebarOpen"
+        @click="sidebarOpen = false"
+      >
+        <v-icon>mdi-map-outline</v-icon>
+        <span>Mapa</span>
+      </v-btn>
+      <v-btn
+        class="map-mobile-bottom-nav__item"
+        variant="text"
+        :aria-pressed="sidebarOpen && activeTab === 'arvores'"
+        @click="() => { activeTab = 'arvores'; sidebarOpen = true }"
+      >
+        <v-icon>mdi-tree-outline</v-icon>
+        <span>Árvores</span>
+      </v-btn>
+      <v-btn
+        class="map-mobile-bottom-nav__item"
+        variant="text"
+        :to="$route.path.startsWith('/admin') ? '/admin/routes/daily' : $route.path.startsWith('/manager') ? '/manager/routes/daily' : '/user/routes/daily'"
+      >
+        <v-icon>mdi-map-marker-path</v-icon>
+        <span>Rotas</span>
+      </v-btn>
+      <v-btn
+        class="map-mobile-bottom-nav__item"
+        variant="text"
+        :aria-pressed="sidebarOpen && activeTab === 'config'"
+        @click="() => { activeTab = 'config'; sidebarOpen = true }"
+      >
+        <v-icon>mdi-layers-outline</v-icon>
+        <span>Camadas</span>
+      </v-btn>
+    </nav>
 
     <!-- Navegação e ferramentas do mapa ficam na barra lateral esquerda. -->
 
@@ -6430,6 +6917,26 @@ export default defineComponent({
 
           <!-- === ABA 3: CONFIGURAÇÕES === -->
           <div v-show="activeTab === 'config'" class="tab-panel">
+            <div class="config-section mb-4" data-testid="tree-marker-size-control">
+              <p class="text-caption font-weight-bold text-grey-darken-1 mb-2">
+                <v-icon size="16" class="mr-1">mdi-tree-outline</v-icon>
+                Marcadores de árvores
+              </p>
+              <v-select
+                :model-value="treeMarkerSize"
+                :items="treeMarkerSizeOptions"
+                item-title="title"
+                item-value="value"
+                label="Tamanho dos ícones"
+                aria-label="Tamanho dos ícones"
+                data-testid="tree-marker-size"
+                density="compact"
+                variant="outlined"
+                hide-details
+                @update:model-value="setTreeMarkerSize"
+              />
+            </div>
+
             <!-- IA & Importação -->
             <div v-if="canImportTreeCsv" class="config-section mb-4">
               <p class="text-caption font-weight-bold text-grey-darken-1 mb-2">
@@ -6630,13 +7137,17 @@ export default defineComponent({
           </div>
           <div class="ml-3 ai-drawer-heading">
             <p class="ai-drawer-context">Análise da árvore</p>
-            <span class="ai-drawer-common-label">Nome comum</span>
+            <span class="ai-drawer-common-label">{{ selectedTree?.name ? 'Nome da árvore' : 'Nome comum' }}</span>
             <h2 class="ai-drawer-title" data-testid="ai-drawer-tree-name">
-              {{ selectedTree?.speciesName || 'Árvore sem identificação' }}
+              {{ selectedTree?.name || selectedTree?.speciesName || 'Árvore sem identificação' }}
             </h2>
+            <p v-if="selectedTree?.name" class="ai-drawer-scientific-name" data-testid="ai-drawer-tree-species">
+              <span>Espécie:</span>
+              {{ selectedTree.speciesName }}
+            </p>
             <p class="ai-drawer-scientific-name" data-testid="ai-drawer-scientific-name">
-              <span>Espécie científica:</span>
-              <em>{{ selectedTree?.scientificName || 'Não informada' }}</em>
+              <span>Nome científico:</span>
+              <em>{{ selectedTree?.scientificName || 'Não informado' }}</em>
             </p>
             <p v-if="selectedTree" class="ai-drawer-subtitle">
               Identificação: #{{ selectedTree.id }}
@@ -6676,7 +7187,7 @@ export default defineComponent({
             stacked
             variant="text"
             aria-label="Compartilhar localização da árvore"
-            @click="shareMapLocation(selectedTree.speciesName, selectedTree.latitude, selectedTree.longitude)"
+            @click="shareMapLocation(selectedTree.name || selectedTree.speciesName, selectedTree.latitude, selectedTree.longitude)"
           ><v-icon>mdi-share-variant</v-icon><span>Compartilhar</span></v-btn>
           <v-btn
             stacked
@@ -6687,9 +7198,122 @@ export default defineComponent({
             aria-label="Abrir Street View perto da árvore em nova guia"
           ><v-icon>mdi-open-in-new</v-icon><span>Street View</span></v-btn>
         </div>
+        <v-alert
+          v-if="selectedTree"
+          class="mt-3"
+          density="compact"
+          variant="tonal"
+          :type="selectedTree.source === 'MAPTREE' ? 'info' : 'success'"
+          data-testid="tree-origin-card"
+        >
+          <strong>Origem:</strong>
+          {{ selectedTree.source === 'MAPTREE' ? 'Base MapTree' : 'Cadastro de usuário' }}
+          <span v-if="selectedTree.source === 'MAPTREE'">
+            · {{ selectedTree.verificationStatus === 'CONFIRMED' ? 'Confirmado' : 'Pendente de conferência' }}
+          </span>
+        </v-alert>
+        <v-btn
+          v-if="canConfirmMunicipalityTree(selectedTree)"
+          block
+          class="mt-3"
+          color="green-darken-3"
+          variant="flat"
+          prepend-icon="mdi-check-decagram-outline"
+          :loading="confirmingMunicipalityTreeId === selectedTree.id"
+          :disabled="Boolean(confirmingMunicipalityTreeId)"
+          data-testid="confirm-map-tree-municipality"
+          @click="confirmMunicipalityTree(selectedTree)"
+        >Confirmar árvore neste ponto</v-btn>
+        <v-alert
+          v-else-if="selectedTree.source === 'MAPTREE' && isManager && (selectedTree.reviewState === 'PENDING' || selectedTree.verificationStatus === 'PENDING')"
+          class="mt-3"
+          density="compact"
+          type="info"
+          variant="tonal"
+          data-testid="tree-municipality-review-permission"
+        >Atualize o mapa para carregar a permissão de confirmação.</v-alert>
+        <v-card
+          v-if="treeIdentityEditOpen && treeIdentityEditingTreeId === selectedTree.id && isManager"
+          class="tree-identity-edit mt-3"
+          variant="outlined"
+          data-testid="map-tree-identity-editor"
+        >
+          <v-card-text class="py-4">
+            <div class="mb-3">
+              <h3 class="text-subtitle-1 font-weight-bold">Editar nome e espécie</h3>
+              <p class="text-caption text-medium-emphasis">A alteração atualiza este cadastro no mapa e no inventário.</p>
+            </div>
+            <v-alert
+              v-if="treeIdentityError"
+              class="mb-3"
+              density="compact"
+              type="error"
+              variant="tonal"
+              role="alert"
+            >
+              {{ treeIdentityError }}
+            </v-alert>
+            <v-progress-linear
+              v-if="treeIdentityLoading"
+              class="mb-3"
+              color="green-darken-2"
+              indeterminate
+              aria-label="Carregando dados da árvore e espécies"
+            />
+            <form class="tree-identity-edit__form" @submit.prevent="saveTreeIdentityEdit">
+              <v-text-field
+                v-model="treeIdentityName"
+                label="Nome da árvore (opcional)"
+                hint="Nome local ou identificação própria."
+                persistent-hint
+                maxlength="120"
+                counter="120"
+                variant="outlined"
+                :disabled="treeIdentityLoading || treeIdentitySaving"
+                data-testid="map-tree-identity-name"
+              />
+              <TreeSpeciesPicker
+                :model-value="treeIdentitySpeciesId"
+                :items="treeIdentitySpeciesOptions"
+                :loading="treeIdentitySpeciesLoading"
+                :disabled="treeIdentityLoading || treeIdentitySaving"
+                label="Espécie"
+                hint="Pesquise pelo nome popular ou científico."
+                test-id="map-tree-identity-species"
+                @update:model-value="treeIdentitySpeciesId = $event"
+              />
+              <div class="tree-identity-edit__actions">
+                <v-btn
+                  type="button"
+                  variant="text"
+                  :disabled="treeIdentitySaving"
+                  @click="closeTreeIdentityEditor"
+                >Cancelar</v-btn>
+                <v-btn
+                  type="submit"
+                  color="green-darken-3"
+                  variant="flat"
+                  prepend-icon="mdi-content-save-outline"
+                  :loading="treeIdentitySaving"
+                  :disabled="treeIdentityLoading || treeIdentitySaving || !treeIdentityUpdatedAt"
+                >Salvar alterações</v-btn>
+              </div>
+            </form>
+          </v-card-text>
+        </v-card>
+        <v-btn
+          v-else-if="canEditTree(selectedTree) && isManager"
+          block
+          class="mt-3"
+          color="primary"
+          variant="outlined"
+          prepend-icon="mdi-pencil"
+          :disabled="treeIdentityLoading || treeIdentitySaving"
+          @click="beginTreeIdentityEdit(selectedTree)"
+        >Editar nome e espécie</v-btn>
         <TreeAiStats
           v-if="aiTreeData"
-          :key="aiTreeData.id"
+          :key="`tree-ai-${aiTreeData.id}`"
           :data="aiTreeData"
           :prediction-state="aiPredictionState"
           :error-message="aiDetailsError"
@@ -6728,6 +7352,17 @@ export default defineComponent({
           Registrar poda desta árvore
         </v-btn>
         <v-btn
+          v-if="canEditTree(selectedTree) && !isManager"
+          block
+          class="mt-2"
+          color="primary"
+          variant="outlined"
+          prepend-icon="mdi-pencil"
+          @click="openTreeEdit(selectedTree)"
+        >
+          Editar árvore
+        </v-btn>
+        <v-btn
           v-if="canEditTreeLocation(selectedTree)"
           block
           class="mt-2"
@@ -6749,17 +7384,6 @@ export default defineComponent({
         >
           Excluir do inventário
         </v-btn>
-        <v-btn
-          v-if="canEditTree(selectedTree)"
-          block
-          class="mt-2"
-          color="primary"
-          variant="outlined"
-          prepend-icon="mdi-pencil"
-          @click="openTreeEdit(selectedTree)"
-        >
-          Editar árvore
-        </v-btn>
 
         <v-btn
           v-if="selectedTree"
@@ -6775,7 +7399,7 @@ export default defineComponent({
 
         <TreeFieldMeasurement
           v-if="selectedTree && !selectedTree.isDemoData"
-          :key="selectedTree.id"
+          :key="`tree-measurement-${selectedTree.id}`"
           :tree-id="selectedTree.id"
           :measurement="fieldMeasurement"
           :wire-height="fieldWireHeight"
@@ -7954,12 +8578,110 @@ export default defineComponent({
 }
 
 .filter-toggle {
-  background: var(--mt-surface) !important;
-  backdrop-filter: blur(12px);
-  border: 1px solid var(--mt-border);
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.2) !important;
-  padding: 4px;
+  background: rgb(255 255 255 / 96%) !important;
+  backdrop-filter: blur(14px);
+  border: 1px solid rgb(22 70 48 / 18%);
+  border-radius: 16px !important;
+  box-shadow: 0 6px 20px rgb(18 38 28 / 16%) !important;
+  padding: 5px;
   height: auto !important;
+}
+
+.main-filter-bar {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.tree-origin-filter {
+  display: flex;
+  width: max-content;
+  max-width: min(100vw - 24px, 460px);
+  flex-direction: column;
+  align-items: stretch;
+  gap: 3px;
+}
+
+.tree-origin-filter__label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-inline: 8px;
+  color: #426252;
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  line-height: 1.2;
+  text-transform: uppercase;
+}
+
+.tree-origin-filter__legend {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 5px;
+  padding-inline: 8px;
+  color: #426252;
+  font-size: 0.68rem;
+  font-weight: 600;
+}
+
+.tree-origin-filter__badge {
+  display: inline-flex;
+  width: 14px;
+  height: 14px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid #fff;
+  background: #6b217e;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 32%);
+  color: #fff;
+  font: 800 8px/1 system-ui, sans-serif;
+}
+
+.tree-origin-filter__toggle {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 3px;
+  max-width: 100%;
+  padding: 4px;
+  overflow: hidden;
+  border: 1px solid rgb(22 70 48 / 18%);
+  border-radius: 15px !important;
+  background: rgb(255 255 255 / 96%) !important;
+  box-shadow: 0 6px 20px rgb(18 38 28 / 16%) !important;
+  backdrop-filter: blur(14px);
+}
+
+.tree-origin-filter__toggle :deep(.v-btn) {
+  min-width: 0;
+  min-height: 38px;
+  padding-inline: 9px;
+  border-radius: 10px !important;
+  color: #294c39;
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: none;
+}
+
+.tree-origin-filter__toggle :deep(.v-btn--active) {
+  background: #176b45 !important;
+  color: #fff !important;
+  box-shadow: 0 2px 6px rgb(13 74 45 / 22%);
+}
+
+.tree-origin-filter__toggle :deep(.v-btn:not(.v-btn--active):hover) {
+  background: #edf5ef !important;
+}
+
+.tree-origin-filter__toggle :deep(.v-btn:focus-visible) {
+  outline: 2px solid #176b45;
+  outline-offset: 2px;
+}
+
+.tree-origin-filter__short-label {
+  display: none;
 }
 
 .toggle-btn {
@@ -7973,7 +8695,13 @@ export default defineComponent({
 }
 
 .toggle-btn:not(.v-btn--active) {
-  color: var(--mt-forest) !important;
+  color: #294c39 !important;
+}
+
+.filter-toggle :deep(.v-btn--active) {
+  border-radius: 10px !important;
+  background: #176b45 !important;
+  color: #fff !important;
 }
 
 @media (max-width: 768px) {
@@ -7984,6 +8712,28 @@ export default defineComponent({
   .filter-toggle {
     width: 100%;
     display: flex;
+  }
+  .tree-origin-filter {
+    width: min(100%, 420px);
+    max-width: 100%;
+  }
+  .tree-origin-filter__toggle {
+    width: 100%;
+  }
+  .tree-origin-filter__toggle :deep(.v-btn) {
+    min-height: 38px;
+    gap: 2px;
+    padding-inline: 4px;
+    font-size: clamp(0.62rem, 2.9vw, 0.7rem);
+  }
+  .tree-origin-filter__toggle :deep(.v-btn .v-icon) {
+    margin-inline-end: 3px;
+  }
+  .tree-origin-filter__full-label {
+    display: none;
+  }
+  .tree-origin-filter__short-label {
+    display: inline;
   }
   .toggle-btn {
     flex: 1;
@@ -9207,6 +9957,22 @@ export default defineComponent({
   flex: 1 1 auto;
 }
 
+.tree-identity-edit {
+  border-color: color-mix(in srgb, var(--mt-forest) 28%, var(--mt-border));
+}
+
+.tree-identity-edit__form {
+  display: grid;
+  gap: 12px;
+}
+
+.tree-identity-edit__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
 .ai-drawer-loading {
   display: flex;
   flex-direction: column;
@@ -9700,21 +10466,69 @@ export default defineComponent({
   top: auto;
   right: 14px;
   bottom: 104px;
+  gap: 0;
 }
 
-.map-satellite-control {
-  display: grid;
-  width: 52px;
-  height: 52px;
-  place-items: center;
-  border: 1px solid var(--mt-border);
-  border-radius: 14px;
-  background: var(--mt-surface);
-  box-shadow: 0 4px 16px rgb(0 0 0 / 18%);
+.map-style-preview {
+  position: relative;
+  display: block;
+  width: 82px;
+  height: 72px;
+  padding: 0;
+  overflow: hidden;
+  border: 2px solid #fff;
+  border-radius: 12px;
+  background: var(--mt-surface-soft);
+  color: #fff;
+  box-shadow: 0 4px 16px rgb(0 0 0 / 24%);
+  cursor: pointer;
+  text-align: left;
 }
 
-.map-satellite-control :deep(.v-icon) {
-  color: var(--mt-forest);
+.map-style-preview__image {
+  position: absolute;
+  inset: 0;
+  background-position: center;
+  background-size: cover;
+  transition: transform 180ms ease;
+}
+
+.map-style-preview__label {
+  position: absolute;
+  bottom: 4px;
+  left: 4px;
+  z-index: 1;
+  padding: 3px 5px;
+  border-radius: 5px;
+  background: rgb(12 20 15 / 76%);
+  color: #fff;
+  font-size: 0.68rem;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.map-style-preview__attribution {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  z-index: 1;
+  padding: 2px 3px;
+  border-radius: 3px;
+  background: rgb(12 20 15 / 58%);
+  color: #fff;
+  max-width: calc(100% - 8px);
+  font-size: 0.38rem;
+  line-height: 1.1;
+  text-align: right;
+}
+
+.map-style-preview:hover .map-style-preview__image {
+  transform: scale(1.06);
+}
+
+.map-style-preview:focus-visible {
+  outline: 3px solid var(--mt-focus);
+  outline-offset: 2px;
 }
 
 .map-sidebar--tabs {
@@ -10179,6 +10993,358 @@ export default defineComponent({
 @media (prefers-reduced-motion: reduce) {
   .map-navigation-rail__button {
     transition: none;
+  }
+}
+
+/* Quadro cartográfico inspirado na referência enviada, sem trocar marcadores. */
+@media (min-width: 769px) {
+  .map-root {
+    border-radius: 0;
+  }
+
+  #pruning-map-container {
+    border-radius: inherit;
+  }
+
+  .map-navigation-rail {
+    inset: 190px auto auto 16px;
+    width: 76px;
+    max-height: calc(100% - 210px);
+    gap: 2px;
+    padding: 6px 4px;
+    border: 1px solid var(--mt-border);
+    border-radius: 17px;
+    box-shadow: 0 5px 18px rgb(17 33 25 / 14%);
+  }
+
+  .map-navigation-rail__button,
+  .map-navigation-rail .map-tool-btn {
+    width: 64px !important;
+    min-width: 64px !important;
+    height: 48px !important;
+    min-height: 48px !important;
+    padding: 2px 1px;
+  }
+
+  .map-navigation-rail__button :deep(.v-icon) {
+    font-size: 18px;
+  }
+
+  .map-navigation-rail__label {
+    font-size: 0.56rem;
+    line-height: 1;
+  }
+
+  .map-navigation-rail__map-tools {
+    gap: 2px;
+  }
+
+  .map-navigation-rail__divider {
+    width: 44px;
+    margin: 0;
+  }
+
+  .map-navigation-rail [data-testid='map-import-csv'] {
+    display: none;
+  }
+
+  .top-search-bar {
+    top: 20px;
+    left: 24px;
+    width: min(320px, calc(100% - 420px));
+  }
+
+  .map-area-banner {
+    top: 84px;
+    left: 24px;
+    width: min(320px, calc(100% - 48px));
+  }
+
+  .main-filter-bar {
+    top: 20px;
+    left: 360px;
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    max-width: calc(100% - 380px);
+  }
+
+  .tree-origin-filter {
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .tree-origin-filter__label {
+    display: none;
+  }
+
+  .map-sidebar--tabs {
+    top: 154px;
+    left: 104px;
+    max-height: calc(100% - 170px);
+    border-radius: 17px;
+  }
+
+  .floating-actions-right {
+    right: 18px;
+    bottom: 36px;
+  }
+
+  :deep(.leaflet-control-zoom) {
+    margin-bottom: 112px !important;
+  }
+}
+
+@media (min-width: 769px) and (max-width: 1100px) {
+  .top-search-bar {
+    width: min(250px, calc(100% - 330px));
+  }
+
+  .map-area-banner {
+    width: min(250px, calc(100% - 48px));
+  }
+
+  .main-filter-bar {
+    left: 292px;
+    flex-wrap: wrap;
+    max-width: calc(100% - 312px);
+  }
+}
+
+@media (max-width: 768px) {
+  .map-root {
+    border-radius: 0;
+  }
+
+  .top-search-bar {
+    top: 12px;
+    left: 10px;
+    width: calc(100% - 20px);
+    transform: none;
+  }
+
+  .map-area-banner {
+    top: 78px;
+    left: 10px;
+    width: calc(100% - 20px);
+  }
+
+  .main-filter-bar {
+    top: 190px;
+    left: 10px;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+    width: calc(100% - 20px);
+    max-width: none;
+    transform: none;
+  }
+
+  .tree-origin-filter {
+    width: 100%;
+    max-width: 100%;
+    gap: 3px;
+  }
+
+  .tree-origin-filter__label,
+  .tree-origin-filter__legend {
+    display: none;
+  }
+
+  .tree-origin-filter__toggle {
+    width: 100%;
+    padding: 3px;
+  }
+
+  .tree-origin-filter__toggle :deep(.v-btn),
+  .filter-toggle :deep(.v-btn) {
+    min-height: 36px;
+  }
+
+  .map-mobile-bottom-nav {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 1250;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    min-height: calc(70px + env(safe-area-inset-bottom, 0px));
+    padding: 6px 8px calc(6px + env(safe-area-inset-bottom, 0px));
+    border-top: 1px solid var(--mt-border);
+    background: color-mix(in srgb, var(--mt-surface) 96%, transparent);
+    box-shadow: 0 -4px 18px rgb(17 33 25 / 10%);
+    backdrop-filter: blur(12px);
+  }
+
+  .map-mobile-bottom-nav__item {
+    display: flex;
+    min-width: 0;
+    min-height: 54px;
+    flex-direction: column;
+    gap: 3px;
+    border-radius: 12px;
+    color: var(--mt-text-muted);
+    font-size: 0.68rem;
+    font-weight: 600;
+    line-height: 1.1;
+    text-transform: none;
+  }
+
+  .map-mobile-bottom-nav__item :deep(.v-btn__content) {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .map-mobile-bottom-nav__item :deep(.v-icon) {
+    font-size: 21px;
+  }
+
+  .map-mobile-bottom-nav__item[aria-pressed='true'] {
+    color: var(--mt-green);
+    background: var(--mt-surface-soft);
+  }
+
+  .floating-actions-right {
+    top: auto;
+    right: 12px;
+    bottom: calc(84px + env(safe-area-inset-bottom, 0px));
+  }
+
+  :deep(.leaflet-control-zoom) {
+    margin-bottom: 112px !important;
+  }
+
+  :deep(.leaflet-bottom.leaflet-right) {
+    bottom: calc(78px + env(safe-area-inset-bottom, 0px));
+    right: 8px;
+  }
+
+  :deep(.leaflet-bottom.leaflet-left) {
+    bottom: calc(78px + env(safe-area-inset-bottom, 0px));
+    left: 8px;
+  }
+}
+
+/* Correções de encaixe e contraste identificadas na captura do mapa. */
+.map-area-banner__copy strong,
+.map-area-banner__copy > span {
+  overflow: visible;
+  overflow-wrap: break-word;
+  text-overflow: clip;
+  white-space: normal;
+}
+
+.map-area-banner__copy {
+  min-width: 0;
+}
+
+.map-area-banner__actions {
+  flex: 0 0 auto;
+}
+
+.tree-origin-filter {
+  min-width: 0;
+  max-width: none;
+}
+
+.tree-origin-filter__toggle {
+  min-width: 0;
+  border-color: var(--mt-border);
+  background: var(--mt-surface) !important;
+  box-shadow: 0 4px 16px rgb(17 33 25 / 14%);
+}
+
+.tree-origin-filter__toggle :deep(.v-btn) {
+  color: var(--mt-forest) !important;
+  white-space: nowrap;
+}
+
+.tree-origin-filter__toggle :deep(.v-btn--active) {
+  background: var(--mt-status-success) !important;
+  color: var(--mt-surface) !important;
+}
+
+.tree-origin-filter__toggle :deep(.v-btn:not(.v-btn--active):hover) {
+  background: var(--mt-surface-soft) !important;
+}
+
+.filter-toggle {
+  border-color: var(--mt-border);
+  background: var(--mt-surface) !important;
+}
+
+.filter-toggle :deep(.v-btn:not(.v-btn--active)) {
+  background: transparent !important;
+  color: var(--mt-forest) !important;
+}
+
+.filter-toggle :deep(.v-btn--active) {
+  background: var(--mt-status-success) !important;
+  color: var(--mt-surface) !important;
+}
+
+@media (min-width: 769px) {
+  .map-area-banner {
+    width: min(390px, calc(100% - 48px));
+    min-height: 64px;
+    align-items: center;
+    padding: 9px 10px 9px 14px;
+  }
+
+  .map-area-banner__tap-instruction {
+    display: none;
+  }
+
+  .map-navigation-rail__label {
+    width: auto;
+    max-width: 100%;
+    overflow-wrap: normal;
+    letter-spacing: 0 !important;
+    text-transform: none !important;
+  }
+
+  .tree-origin-filter__toggle {
+    width: max-content;
+    max-width: 100%;
+    grid-template-columns: repeat(3, max-content);
+    overflow: visible;
+  }
+
+  .tree-origin-filter__legend {
+    display: none;
+  }
+}
+
+@media (min-width: 769px) and (max-width: 1100px) {
+  .map-area-banner {
+    width: min(300px, calc(100% - 48px));
+  }
+
+  .tree-origin-filter__toggle {
+    width: 100%;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    overflow: hidden;
+  }
+}
+
+@media (max-width: 768px) {
+  .map-area-banner__copy {
+    overflow: visible;
+  }
+
+  .tree-origin-filter__toggle {
+    width: 100%;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    overflow: hidden;
+  }
+
+  .filter-toggle {
+    box-shadow: 0 4px 14px rgb(17 33 25 / 12%) !important;
   }
 }
 

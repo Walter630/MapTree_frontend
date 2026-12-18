@@ -5,11 +5,12 @@ vi.mock('@/plugins/apiConnect', () => ({
   apiConnect: { getTreesInBounds },
 }))
 
-import { loadTileData } from './regionPipeline'
+import { clearCache, loadTileData } from './regionPipeline'
 
 describe('loadTileData', () => {
   beforeEach(() => {
     getTreesInBounds.mockReset()
+    clearCache()
   })
 
   it('não trata uma falha de rede como tile vazio em cache e tenta novamente', async () => {
@@ -23,5 +24,23 @@ describe('loadTileData', () => {
     const tile = await loadTileData(coord)
     expect(getTreesInBounds).toHaveBeenCalledTimes(2)
     expect(tile).toMatchObject({ loaded: true, loading: false, trees: [{ id: 'tree-after-retry' }] })
+  })
+
+  it('separa cache e consulta de tiles pela origem selecionada', async () => {
+    getTreesInBounds.mockResolvedValue({ data: [{ id: 'base-tree', source: 'MAPTREE' }] })
+    const coord = { x: 122, y: 208, zoom: 9 }
+
+    const tile = await loadTileData(coord, 'MAPTREE')
+
+    expect(tile?.trees).toEqual([{ id: 'base-tree', source: 'MAPTREE' }])
+    expect(getTreesInBounds).toHaveBeenCalledWith(
+      expect.any(Number),
+      expect.any(Number),
+      expect.any(Number),
+      expect.any(Number),
+      5000,
+      undefined,
+      'MAPTREE',
+    )
   })
 })

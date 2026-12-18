@@ -2,7 +2,17 @@ import type { AiPrediction, MaintenanceSchedule, Measurement, Soil } from '@/plu
 
 export interface TreeApiRecord {
   id: string
+  name?: string | null
   createdById?: string | null
+  source?: 'MAPTREE' | 'USER' | string
+  isMine?: boolean
+  canReviewMunicipality?: boolean
+  canConfirmMunicipality?: boolean
+  municipalityCode?: string | null
+  verificationStatus?: 'PENDING' | 'CONFIRMED' | string
+  reviewState?: string
+  reviewedAt?: string | Date | null
+  reviewedById?: string | null
   updatedAt?: string | Date | null
   age?: string | Date
   latitude?: number | string | null
@@ -33,12 +43,23 @@ export interface TreeApiRecord {
   nestObservations?: { quantity: number; estimatedAgeYears?: number; averageSizeCm?: number }[]
 }
 
-export type ManagedTreeStatus = 'ACTIVE' | 'ARCHIVED' | 'INSPECTION_PENDING'
+export type ManagedTreeStatus = 'ACTIVE' | 'ARCHIVED' | 'INSPECTION_PENDING' | 'REMOVED_LOCALLY'
+export type TreeMapOriginFilter = 'ALL' | 'MAPTREE' | 'MINE'
 
 export interface ManagedTreeRecord extends TreeApiRecord {
   updatedAt: string | Date
   archivedAt?: string | Date | null
+  isMunicipallyArchived?: boolean | null
   inspectionPending?: boolean
+  isMine?: boolean
+  source?: 'MAPTREE' | 'USER' | string
+  verificationStatus?: string
+  reviewedAt?: string | Date | null
+  reviewedById?: string | null
+  localRemovalReason?: string | null
+  localRemovedAt?: string | Date | null
+  municipalityReview?: { status: string; reviewedAt?: string | Date | null; reviewedByUserId?: string | null } | null
+  municipalArchives?: Array<{ id: string; visibility: string; createdAt: string | Date }>
 }
 
 export interface ManagedTreeListResponse {

@@ -4,6 +4,7 @@
  */
 
 import type { TreeApiRecord } from '@/types/treeApi'
+import type { TreeMapOriginFilter } from '@/types/treeApi'
 import { apiConnect } from '@/plugins/apiConnect'
 
 // ============================================================
@@ -172,8 +173,8 @@ const MAX_CACHE_SIZE = 200 // Limite de tiles em memória (aumentado para grande
 /**
  * Gera chave única para um tile
  */
-export function getTileKey(coord: TileCoord): string {
-  return `${coord.zoom}_${coord.x}_${coord.y}`
+export function getTileKey(coord: TileCoord, origin: TreeMapOriginFilter = 'ALL'): string {
+  return `${origin}_${coord.zoom}_${coord.x}_${coord.y}`
 }
 
 /**
@@ -240,8 +241,11 @@ export function getVisibleTiles(
 /**
  * Busca árvores para um tile específico
  */
-export async function loadTileData(coord: TileCoord): Promise<TileData | null> {
-  const key = getTileKey(coord)
+export async function loadTileData(
+  coord: TileCoord,
+  origin: TreeMapOriginFilter = 'ALL',
+): Promise<TileData | null> {
+  const key = getTileKey(coord, origin)
 
   // Verifica cache
   const cached = TILE_CACHE.get(key)
@@ -270,6 +274,8 @@ export async function loadTileData(coord: TileCoord): Promise<TileData | null> {
       bounds.east,
       bounds.west,
       5000, // Limite por tile (aumentado para suportar grandes volumes)
+      undefined,
+      origin,
     )
 
     tileData.trees = res.data || []
@@ -313,11 +319,15 @@ const LOADED_REGIONS = new Set<string>()
 /**
  * Busca árvores para uma região específica
  */
-export async function loadRegionData(regionId: string): Promise<Region | null> {
+export async function loadRegionData(
+  regionId: string,
+  origin: TreeMapOriginFilter = 'ALL',
+): Promise<Region | null> {
   const region = CEARA_REGIONS.find((r) => r.id === regionId)
   if (!region) return null
 
-  if (LOADED_REGIONS.has(regionId)) {
+  const cacheKey = `${origin}:${regionId}`
+  if (LOADED_REGIONS.has(cacheKey)) {
     return region // Já carregada
   }
 
@@ -328,11 +338,13 @@ export async function loadRegionData(regionId: string): Promise<Region | null> {
       region.bounds.east,
       region.bounds.west,
       10000, // Limite por região (aumentado para suportar grandes volumes)
+      undefined,
+      origin,
     )
 
     region.treeCount = (res.data || []).length
     region.loaded = true
-    LOADED_REGIONS.add(regionId)
+    LOADED_REGIONS.add(cacheKey)
 
     return region
   } catch (err) {
