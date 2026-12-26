@@ -1,6 +1,8 @@
 import { mount, flushPromises } from '@vue/test-utils'
-import { expect, it, vi } from 'vitest'
+import { createPinia, setActivePinia } from 'pinia'
+import { beforeEach, expect, it, vi } from 'vitest'
 import MiniMap from '../MiniMap.vue'
+import { speciesMarkerAsset } from '@/utils/speciesDisplay'
 
 // O canvas do heatmap não existe no jsdom. A integração Leaflet permanece real.
 vi.mock('leaflet.heat', async () => {
@@ -31,6 +33,10 @@ const trees = [
   { id: 'n', status: 'NORMAL', latitude: 0.002, longitude: 0.002 },
   { id: 'invalid', status: 'CRITICAL', latitude: 200, longitude: 0 },
 ]
+beforeEach(() => {
+  setActivePinia(createPinia())
+  window.localStorage.clear()
+})
 function render() {
   return mount(MiniMap, {
     props: { trees, priorityIds: ['p', 'invalid'] },
@@ -69,6 +75,60 @@ it('mostra só prioridades válidas e seleciona o mesmo registro usado pela list
   await marker.trigger('click')
   expect(wrapper.emitted('select-trees')?.[0]).toEqual([['p']])
   wrapper.unmount()
+})
+
+it('deduplica registros com o mesmo ID antes de formar grupos no minimapa', async () => {
+  const restoreLayout = withMapLayout()
+  const duplicateTree = {
+    id: 'same-tree-id',
+    status: 'TO_PRUNE',
+    latitude: -3.7319,
+    longitude: -38.5267,
+    species: { commonName: 'Oiticica' },
+  }
+  const wrapper = mount(MiniMap, {
+    props: {
+      trees: [duplicateTree, { ...duplicateTree }, { ...duplicateTree }],
+      priorityIds: ['same-tree-id'],
+    },
+    attachTo: document.body,
+  })
+  try {
+    await flushPromises()
+    expect(wrapper.findAll('.tree-species-marker')).toHaveLength(1)
+    expect(wrapper.find('.tree-cluster-icon').exists()).toBe(false)
+
+    await wrapper.get('[title="Oiticica"]').trigger('click')
+    expect(wrapper.emitted('select-trees')?.[0]).toEqual([['same-tree-id']])
+  } finally {
+    wrapper.unmount()
+    restoreLayout()
+  }
+})
+
+it('usa silhueta vetorial local e redimensiona sem reduzir a área de toque', async () => {
+  const restoreLayout = withMapLayout()
+  const wrapper = render()
+  try {
+    await flushPromises()
+    const marker = wrapper.get('[title="Oiticica"]')
+    const markerElement = marker.element as HTMLElement
+    const treeImage = markerElement.querySelector('img')!
+    expect(treeImage.getAttribute('src')).toBe(speciesMarkerAsset('Oiticica'))
+    expect(treeImage.style.width).toBe('22px')
+    expect(markerElement.style.width).toBe('44px')
+    expect(treeImage.getAttribute('style')).toContain('#e65100')
+
+    await wrapper.get('[data-testid="tree-marker-size"]').setValue('large')
+    await flushPromises()
+    expect(
+      document.querySelector<HTMLImageElement>('[title="Oiticica"] img')?.style.width,
+    ).toBe('28px')
+    expect(wrapper.get('[data-testid="tree-marker-size"]').element).toHaveProperty('value', 'large')
+  } finally {
+    wrapper.unmount()
+    restoreLayout()
+  }
 })
 it('abre o cartão da árvore com situação, localização e ação, em português', async () => {
   const restoreLayout = withMapLayout()
@@ -114,6 +174,8 @@ it('usa o tom crítico no cartão de uma árvore em estado crítico', async () =
   })
   try {
     await flushPromises()
+    const criticalImage = wrapper.get('[title="Ipê-Amarelo"]').element.querySelector('img')
+    expect(criticalImage?.getAttribute('style')).toContain('#b71c1c')
     await wrapper.get('[title="Ipê-Amarelo"]').trigger('click')
 
     const card = document.querySelector('.tree-info-popup .tip')
@@ -123,6 +185,31 @@ it('usa o tom crítico no cartão de uma árvore em estado crítico', async () =
   } finally {
     wrapper.unmount()
     restoreLayout()
+  }
+})
+
+it('usa o contorno âmbar para árvores em observação', async () => {
+  const wrapper = mount(MiniMap, {
+    props: {
+      priorityIds: ['observation'],
+      trees: [
+        {
+          id: 'observation',
+          status: 'UNDER_OBSERVATION',
+          latitude: 0,
+          longitude: 0,
+          species: { commonName: 'Espécie não identificada' },
+        },
+      ],
+    },
+    attachTo: document.body,
+  })
+  try {
+    await flushPromises()
+    const treeImage = wrapper.get('[title="Espécie não identificada"]').element.querySelector('img')
+    expect(treeImage?.getAttribute('style')).toContain('#f57f17')
+  } finally {
+    wrapper.unmount()
   }
 })
 

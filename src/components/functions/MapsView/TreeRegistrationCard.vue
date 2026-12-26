@@ -2,6 +2,7 @@
 import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
 import * as L from 'leaflet'
 import TreeSpeciesPicker, { type TreeSpeciesOption } from '@/components/shared/TreeSpeciesPicker.vue'
+import AdminMunicipalityPicker, { type AdminMunicipalitySelection } from '@/components/shared/AdminMunicipalityPicker.vue'
 import type { TreeRegistrationFormat } from '@/utils/treeRegistrationFormat'
 
 export interface TreeRegistrationDraft {
@@ -41,6 +42,7 @@ const props = defineProps<{
   isMobile: boolean
   sessionCount: number
   municipalityName: string
+  isAdmin: boolean
   tutorialPractice: boolean
   tutorialOpen: boolean
   tutorialSteps: Array<{ title: string; detail: string; icon: string }>
@@ -62,6 +64,7 @@ const emit = defineEmits<{
   'reload-boundary': []
   'configure-municipality': []
   'species-created': [species: TreeSpeciesOption]
+  'update:municipality': [value: AdminMunicipalitySelection | null]
 }>()
 
 const card = ref<HTMLElement | { $el?: HTMLElement } | null>(null)
@@ -405,6 +408,12 @@ onUnmounted(() => {
     </header>
 
     <form class="tree-registration-bar__body" @submit.prevent="emit('save')">
+      <AdminMunicipalityPicker
+        v-if="isAdmin && !tutorialPractice"
+        compact
+        @update:municipality="emit('update:municipality', $event)"
+      />
+
       <div v-if="!tutorialPractice" class="tree-registration-format" data-testid="tree-registration-format-card">
         <span>Como deseja cadastrar?</span>
         <v-btn-toggle

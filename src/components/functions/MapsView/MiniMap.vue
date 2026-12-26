@@ -7,8 +7,11 @@ import 'leaflet.markercluster'
 import 'leaflet.markercluster/dist/MarkerCluster.css'
 import 'leaflet.markercluster/dist/MarkerCluster.Default.css'
 import { speciesIcon } from '@/utils/speciesDisplay'
+import { useAppStore } from '@/stores/app'
 import { buildTreeDensityCells, isValidGeoPoint } from '@/utils/treeDensity'
 import { buildTreePopup, TREE_TONE_COLORS, type TreeTone } from '@/utils/treePopup'
+import { createTreeClusterIcon, createTreeSpeciesMarkerIcon } from '@/utils/treeMarkerIcons'
+import { useTreeMarkerPreference } from '@/utils/treeMarkerPreference'
 
 interface DashboardTree {
   id: string
@@ -17,6 +20,7 @@ interface DashboardTree {
   lat?: number
   lng?: number
   status: string
+  source?: string | null
   species?: { commonName?: string; scientificName?: string }
 }
 const props = withDefaults(
@@ -29,17 +33,29 @@ const props = withDefaults(
   { trees: () => [], priorityIds: () => [] },
 )
 const emit = defineEmits<{ 'select-trees': [ids: string[]] }>()
+const appStore = useAppStore()
+const markerSizePreference = useTreeMarkerPreference(
+  computed(() => appStore.user?.id ?? null),
+)
+const markerSize = markerSizePreference.size
 const container = ref<HTMLElement>()
 const mode = ref<'priority' | 'density'>('priority')
-const validTrees = computed(() =>
-  props.trees.filter((tree) =>
-    isValidGeoPoint(tree.latitude ?? tree.lat, tree.longitude ?? tree.lng),
-  ),
-)
+const validTrees = computed(() => {
+  const seenIds = new Set<string>()
+  return props.trees.filter((tree) => {
+    if (!isValidGeoPoint(tree.latitude ?? tree.lat, tree.longitude ?? tree.lng)) return false
+    if (seenIds.has(tree.id)) return false
+    seenIds.add(tree.id)
+    return true
+  })
+})
 const prioritySet = computed(() => new Set(props.priorityIds))
 const priorities = computed(() => validTrees.value.filter((tree) => prioritySet.value.has(tree.id)))
 const displayedTrees = computed(() =>
   mode.value === 'priority' ? priorities.value : validTrees.value,
+)
+const displayedIncludesBaseMapTree = computed(() =>
+  displayedTrees.value.some((tree) => tree.source === 'MAPTREE'),
 )
 const sectors = computed(
   () =>
@@ -57,12 +73,39 @@ let heat: HeatLayer | undefined
 let observer: ResizeObserver | undefined
 const markers = new Map<string, L.Marker>()
 const markerIds = new WeakMap<L.Marker, string>()
+const markerBaseOrigins = new WeakMap<L.Marker, boolean>()
 const statusLabels: Record<string, string> = {
   NORMAL: 'Normal',
   TO_PRUNE: 'Precisa de poda',
   CRITICAL: 'Crítico',
   UNDER_OBSERVATION: 'Em observação',
   PRUNED: 'Podada',
+}
+
+function markerTone(status: string, isPriority: boolean): TreeTone {
+  return status === 'CRITICAL' || status === 'DANGER'
+    ? 'critical'
+    : isPriority
+      ? 'priority'
+      : 'normal'
+}
+
+function markerStatusColor(status: string, tone: TreeTone): string {
+  switch (status.toUpperCase()) {
+    case 'CRITICAL':
+    case 'DANGER':
+      return '#b71c1c'
+    case 'TO_PRUNE':
+      return '#e65100'
+    case 'UNDER_OBSERVATION':
+      return '#f57f17'
+    case 'PRUNED':
+      return '#388e3c'
+    case 'NORMAL':
+      return '#1b5e20'
+    default:
+      return TREE_TONE_COLORS[tone]
+  }
 }
 
 function render() {
@@ -75,16 +118,17 @@ function render() {
     const latitude = tree.latitude ?? tree.lat!
     const longitude = tree.longitude ?? tree.lng!
     // O mesmo tom define a cor do marcador e a do cartão do popup.
-    const tone: TreeTone =
-      tree.status === 'CRITICAL' ? 'critical' : prioritySet.value.has(tree.id) ? 'priority' : 'normal'
-    const color = TREE_TONE_COLORS[tone]
+    const tone = markerTone(tree.status, prioritySet.value.has(tree.id))
+    const isBaseMapTree = tree.source === 'MAPTREE'
     const marker = L.marker([latitude, longitude], {
       title: name,
-      alt: name,
-      icon: L.divIcon({
-        html: `<span style="display:grid;place-items:center;width:28px;height:28px;background:${color};border:2px solid #fff;border-radius:50%;box-shadow:0 2px 5px #0003;font-size:17px">${speciesIcon(name)}</span>`,
-        iconSize: [28, 28],
-        className: 'dashboard-tree-marker',
+      alt: isBaseMapTree ? `${name}, Base MapTree` : name,
+      icon: createTreeSpeciesMarkerIcon({
+        commonName: name,
+        scientificName: tree.species?.scientificName,
+        source: tree.source,
+        statusColor: markerStatusColor(tree.status, tone),
+        size: markerSize.value,
       }),
     })
     marker.bindPopup(
@@ -109,6 +153,7 @@ function render() {
     })
     marker.on('click', () => emit('select-trees', [tree.id]))
     markerIds.set(marker, tree.id)
+    markerBaseOrigins.set(marker, isBaseMapTree)
     markers.set(tree.id, marker)
     cluster.addLayer(marker)
   }
@@ -162,12 +207,30 @@ const renderSignature = computed(
         (tree) =>
           `${tree.id}:${tree.latitude ?? tree.lat}:${tree.longitude ?? tree.lng}:${tree.status}:` +
           `${prioritySet.value.has(tree.id) ? 1 : 0}:${tree.species?.commonName ?? ''}:` +
-          `${tree.species?.scientificName ?? ''}`,
+          `${tree.species?.scientificName ?? ''}:${tree.source ?? ''}`,
       )
       .join('|'),
 )
 watch(renderSignature, render)
 watch(mode, () => emit('select-trees', []))
+watch(markerSize, () => {
+  if (!cluster) return
+  for (const tree of displayedTrees.value) {
+    const marker = markers.get(tree.id)
+    if (!marker) continue
+    const tone = markerTone(tree.status, prioritySet.value.has(tree.id))
+    marker.setIcon(
+      createTreeSpeciesMarkerIcon({
+        commonName: tree.species?.commonName,
+        scientificName: tree.species?.scientificName,
+        source: tree.source,
+        statusColor: markerStatusColor(tree.status, tone),
+        size: markerSize.value,
+      }),
+    )
+  }
+  cluster.refreshClusters()
+})
 onMounted(() => {
   if (!container.value) return
   map = L.map(container.value, { scrollWheelZoom: false, maxZoom: 19 }).setView(
@@ -183,11 +246,11 @@ onMounted(() => {
     showCoverageOnHover: false,
     disableClusteringAtZoom: 17,
     iconCreateFunction: (group: L.MarkerCluster) =>
-      L.divIcon({
-        html: `<span style="display:grid;place-items:center;width:34px;height:34px;border:2px solid #e2ebe5;border-radius:50%;background:#476355;color:#fff;font-weight:700;font-size:12px">${group.getChildCount()}</span>`,
-        className: 'dashboard-tree-marker',
-        iconSize: [34, 34],
-      }),
+      createTreeClusterIcon(
+        group.getChildCount(),
+        markerSize.value,
+        group.getAllChildMarkers().some((marker) => markerBaseOrigins.get(marker)),
+      ),
   })
   cluster.on('clusterclick', (event: L.LeafletEvent) => {
     const selectedCluster = (event as L.LeafletEvent & { layer: L.MarkerCluster }).layer
@@ -257,9 +320,43 @@ onUnmounted(() => {
       <template v-else
         ><span class="heat-scale" aria-hidden="true" />Menor → maior concentração</template
       >
+      <span v-if="displayedIncludesBaseMapTree" class="tree-origin-legend" aria-label="M identifica árvores da Base MapTree">
+        <i class="tree-origin-badge" aria-hidden="true">M</i>
+        = Base MapTree
+      </span>
     </div>
   </div>
 </template>
+
+<style scoped>
+:global(.tree-species-marker),
+:global(.tree-cluster-icon) {
+  border: 0 !important;
+  background: none !important;
+}
+
+.tree-origin-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--mt-text-muted, #52645a);
+  font-size: 0.7rem;
+  font-weight: 600;
+}
+.tree-origin-badge {
+  display: inline-flex;
+  width: 14px;
+  height: 14px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid #fff;
+  background: #6b217e;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 32%);
+  color: #fff;
+  font: 800 8px/1 system-ui, sans-serif;
+  font-style: normal;
+}
+</style>
 
 <style scoped>
 .mini-map-wrapper {

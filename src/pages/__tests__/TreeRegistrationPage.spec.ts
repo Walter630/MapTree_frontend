@@ -242,7 +242,7 @@ describe('TreeRegistrationPage', () => {
     await flushPromises()
 
     expect(wrapper.get('[data-testid="edit-load-error"]').text()).toContain(
-      'Você só pode editar árvores cadastradas por você',
+      'Você só pode corrigir o nome e a espécie de árvores cadastradas por você',
     )
     expect(wrapper.find('[data-testid="initial-height"]').exists()).toBe(false)
     expect(patch).not.toHaveBeenCalled()

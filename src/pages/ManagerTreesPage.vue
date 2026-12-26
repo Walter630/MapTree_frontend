@@ -8,6 +8,8 @@ import type {
   ManagedTreeStatus,
   TreeArchivePreview,
 } from '@/types/treeApi'
+import { assignLegacyTreeMunicipality, confirmExistingTreeMunicipality } from '@/utils/treeMunicipalityReviewApi'
+import { canReviewTreeMunicipality } from '@/utils/treeMunicipalityReviewAccess'
 import { queueTreeMapMutation } from '@/utils/treeMapMutations'
 
 const PAGE_SIZE = 50
@@ -19,6 +21,8 @@ const filters: Array<{ value: ManagedTreeStatus; label: string }> = [
 
 const route = useRoute()
 const router = useRouter()
+const isAdmin = computed(() => (route.path || '').startsWith('/admin'))
+const scope = ref<'MAPTREE' | 'COMPANY'>((route.path || '').startsWith('/admin') ? 'MAPTREE' : 'COMPANY')
 const status = ref<ManagedTreeStatus>('ACTIVE')
 const search = ref('')
 const page = ref(1)
@@ -27,6 +31,9 @@ const total = ref(0)
 const loading = ref(true)
 const errorMessage = ref('')
 const successMessage = ref('')
+const municipalityActionTreeId = ref<string | null>(null)
+const municipalityRefreshNeeded = ref(false)
+const municipalityRefreshLoading = ref(false)
 let searchTimer: ReturnType<typeof setTimeout> | undefined
 
 const archiveDialog = ref<HTMLDialogElement | null>(null)
@@ -52,6 +59,12 @@ const locationLongitude = ref('')
 const locationAddress = ref('')
 const locationSaving = ref(false)
 const locationError = ref('')
+const historyOpen = ref(false)
+const historyLoading = ref(false)
+const historyEntries = ref<Array<{ id: string; reason: string; createdAt: string | Date; restoredAt?: string | Date | null; tree?: ManagedTreeRecord; snapshot?: { treeId?: string; species?: { commonName?: string }; latitude?: number; longitude?: number } }>>([])
+type LegacyReviewEntry = { treeId: string; status: string; suggestedCode?: string | null; matchedCodes: string[]; tree: ManagedTreeRecord & { createdBy?: { id: string; name?: string; email?: string; role: string } | null; organization?: { id: string; name: string } | null } }
+const legacyReviewEntries = ref<LegacyReviewEntry[]>([])
+const legacyReviewLoading = ref(false)
 
 const pageCount = computed(() => Math.max(1, Math.ceil(total.value / PAGE_SIZE)))
 const canArchive = computed(() => Boolean(archiveReason.value.trim()) && !archiveSaving.value)
@@ -110,20 +123,221 @@ function versionOf(tree: ManagedTreeRecord) {
   return tree.updatedAt instanceof Date ? tree.updatedAt.toISOString() : tree.updatedAt
 }
 
-async function load() {
+async function load(): Promise<boolean> {
   loading.value = true
   errorMessage.value = ''
   try {
     const { data } = await apiConnect.get<ManagedTreeListResponse>('/trees/inventory/manage', {
-      params: { status: status.value, query: search.value.trim(), page: page.value, limit: PAGE_SIZE },
+      params: { scope: scope.value, status: status.value, query: search.value.trim(), page: page.value, limit: PAGE_SIZE },
     })
     items.value = data.items
     total.value = data.total
     page.value = data.page
+    return true
   } catch (error) {
     errorMessage.value = apiMessage(error, 'Não foi possível carregar o inventário. Tente novamente.')
+    return false
   } finally {
     loading.value = false
+  }
+}
+
+function canConfirmBaseTree(tree: ManagedTreeRecord) {
+  return canReviewTreeMunicipality(
+    { role: isAdmin.value ? 'ADMIN' : 'MANAGER' },
+    tree,
+  )
+}
+
+function confirmationPermissionNeedsRefresh(tree: ManagedTreeRecord) {
+  const reviewState = tree.reviewState ?? tree.verificationStatus
+  return tree.source === 'MAPTREE' &&
+    (tree.canConfirmMunicipality === undefined || tree.canConfirmMunicipality === null) &&
+    ['PENDING', 'SUGGESTED', 'NEEDS_MANUAL_REVIEW'].includes(reviewState || '')
+}
+
+async function refreshMunicipalityState() {
+  municipalityRefreshLoading.value = true
+  const inventoryLoaded = await load()
+  const queueLoaded = !isAdmin.value || await loadLegacyReviewQueue()
+  municipalityRefreshNeeded.value = !(inventoryLoaded && queueLoaded)
+  municipalityRefreshLoading.value = false
+  return inventoryLoaded && queueLoaded
+}
+
+async function retryMunicipalityRefresh() {
+  if (await refreshMunicipalityState()) {
+    successMessage.value = 'Estado da revisão atualizado. Nenhuma nova confirmação foi enviada.'
+  }
+}
+
+async function refreshManagedTree(tree: ManagedTreeRecord) {
+  try {
+    const { data } = await apiConnect.get<ManagedTreeRecord>(`/trees/${encodeURIComponent(tree.id)}`)
+    items.value = items.value.map((item) => item.id === tree.id ? data : item)
+  } catch (error) {
+    errorMessage.value = apiMessage(error, 'Não foi possível atualizar a permissão desta árvore.')
+  }
+}
+
+function changeScope(nextScope: 'MAPTREE' | 'COMPANY') {
+  if (scope.value === nextScope) return
+  scope.value = nextScope
+  status.value = 'ACTIVE'
+  page.value = 1
+  historyOpen.value = false
+  void load()
+}
+
+async function confirmBaseTree(tree: ManagedTreeRecord) {
+  if (municipalityActionTreeId.value) return
+  const municipalityCode = tree.municipalityCode?.trim()
+  if (!municipalityCode || !/^\d{7}$/.test(municipalityCode)) {
+    await refreshManagedTree(tree)
+    return
+  }
+  municipalityActionTreeId.value = tree.id
+  errorMessage.value = ''
+  successMessage.value = ''
+  try {
+    await confirmExistingTreeMunicipality(tree.id, municipalityCode)
+    if (await refreshMunicipalityState()) {
+      successMessage.value = 'Confirmação municipal atualizada a partir do estado persistido.'
+    } else {
+      successMessage.value = 'Confirmação enviada. Não foi possível reler o estado; atualize a consulta antes de continuar.'
+    }
+  } catch (error) {
+    const message = apiMessage(error, 'Não foi possível confirmar esta árvore.')
+    await refreshMunicipalityState()
+    errorMessage.value = message
+  } finally {
+    municipalityActionTreeId.value = null
+  }
+}
+
+async function confirmLegacyTree(entry: LegacyReviewEntry) {
+  if (municipalityActionTreeId.value || entry.tree.organizationId || entry.tree.organization) return
+  const municipalityCode = entry.suggestedCode || window.prompt(
+    `Código IBGE do município para #${entry.treeId} (${entry.matchedCodes.join(', ') || 'sem correspondência'}):`,
+  )?.trim()
+  if (!municipalityCode || !/^\d{7}$/.test(municipalityCode)) return
+  municipalityActionTreeId.value = entry.treeId
+  errorMessage.value = ''
+  successMessage.value = ''
+  try {
+    await assignLegacyTreeMunicipality(entry.treeId, municipalityCode)
+    if (await refreshMunicipalityState()) {
+      successMessage.value = 'Cadastro legado atribuído e revisão recarregada do estado persistido.'
+    } else {
+      successMessage.value = 'Atribuição enviada. Não foi possível reler o estado; atualize a consulta antes de continuar.'
+    }
+  } catch (error) {
+    const message = apiMessage(error, 'Não foi possível revisar este cadastro legado.')
+    await refreshMunicipalityState()
+    errorMessage.value = message
+  } finally {
+    municipalityActionTreeId.value = null
+  }
+}
+
+async function loadLegacyReviewQueue(): Promise<boolean> {
+  if (!isAdmin.value) return true
+  legacyReviewLoading.value = true
+  try {
+    const { data } = await apiConnect.get<LegacyReviewEntry[]>('/tree-governance/admin/municipality-review')
+    legacyReviewEntries.value = data.map((entry) => ({ ...entry, treeId: entry.treeId || entry.tree.id }))
+    return true
+  } catch (error) {
+    errorMessage.value = apiMessage(error, 'Não foi possível carregar a fila de revisão administrativa.')
+    return false
+  } finally {
+    legacyReviewLoading.value = false
+  }
+}
+
+async function scanLegacyReviewQueue() {
+  legacyReviewLoading.value = true
+  errorMessage.value = ''
+  try {
+    await apiConnect.post('/tree-governance/admin/municipality-review/scan', {})
+    await loadLegacyReviewQueue()
+    successMessage.value = 'A fila administrativa de cadastros legados foi atualizada.'
+  } catch (error) {
+    errorMessage.value = apiMessage(error, 'Não foi possível verificar os cadastros legados.')
+  } finally {
+    legacyReviewLoading.value = false
+  }
+}
+
+async function removeBaseTreeLocally(tree: ManagedTreeRecord) {
+  const reason = window.prompt('Informe o motivo para ocultar esta árvore da sua empresa:')?.trim()
+  if (!reason) return
+  errorMessage.value = ''
+  try {
+    await apiConnect.post(`/tree-governance/trees/${encodeURIComponent(tree.id)}/removals`, { reason })
+    successMessage.value = 'Árvore removida da visibilidade da empresa. Ela continua na Base MapTree.'
+    await load()
+  } catch (error) {
+    errorMessage.value = apiMessage(error, 'Não foi possível remover esta árvore da empresa.')
+  }
+}
+
+async function archiveBaseTree(tree: ManagedTreeRecord) {
+  const reason = window.prompt('Motivo do arquivamento (opcional):')?.trim() || undefined
+  if (reason === undefined && !window.confirm('Arquivar sem registrar motivo?')) return
+  const showInMunicipalHistory = window.confirm('Exibir este arquivamento no histórico municipal?')
+  errorMessage.value = ''
+  try {
+    await apiConnect.post(`/tree-governance/admin/trees/${encodeURIComponent(tree.id)}/archive`, {
+      visibility: showInMunicipalHistory ? 'MUNICIPAL' : 'ADMIN_AND_ORIGIN_ORGANIZATION',
+      reason,
+    })
+    successMessage.value = 'Árvore arquivada e removida do mapa de todos os usuários.'
+    await load()
+  } catch (error) {
+    errorMessage.value = apiMessage(error, 'Não foi possível arquivar esta árvore.')
+  }
+}
+
+async function restoreBaseTree(tree: ManagedTreeRecord) {
+  const archiveId = tree.municipalArchives?.[0]?.id
+  if (!archiveId) return
+  errorMessage.value = ''
+  try {
+    await apiConnect.post(`/tree-governance/admin/archives/${encodeURIComponent(archiveId)}/restore`)
+    successMessage.value = 'Árvore restaurada com o mesmo cadastro e histórico.'
+    await load()
+  } catch (error) {
+    errorMessage.value = apiMessage(error, 'Não foi possível restaurar esta árvore.')
+  }
+}
+
+async function toggleLocalHistory() {
+  historyOpen.value = !historyOpen.value
+  if (!historyOpen.value || scope.value !== 'MAPTREE') return
+  historyLoading.value = true
+  try {
+    const { data } = await apiConnect.get<{ localRemovals: typeof historyEntries.value }>('/tree-governance/removed')
+    historyEntries.value = data.localRemovals
+  } catch (error) {
+    errorMessage.value = apiMessage(error, 'Não foi possível carregar o histórico municipal.')
+  } finally {
+    historyLoading.value = false
+  }
+}
+
+async function restoreLocalRemoval(removalId: string) {
+  try {
+    await apiConnect.post(`/tree-governance/removals/${encodeURIComponent(removalId)}/restore`)
+    successMessage.value = 'Árvore restaurada para a visibilidade da empresa.'
+    await load()
+    historyLoading.value = true
+    const { data } = await apiConnect.get<{ localRemovals: typeof historyEntries.value }>('/tree-governance/removed')
+    historyEntries.value = data.localRemovals
+    historyLoading.value = false
+  } catch (error) {
+    historyLoading.value = false
+    errorMessage.value = apiMessage(error, 'Não foi possível restaurar esta árvore.')
   }
 }
 
@@ -132,6 +346,10 @@ function changeFilter(nextStatus: ManagedTreeStatus) {
   status.value = nextStatus
   page.value = 1
   void load()
+}
+
+function editTreeIdentification(tree: ManagedTreeRecord) {
+  void router.push({ name: 'ManagerTreeEdit', params: { treeId: tree.id } })
 }
 
 function scheduleSearch() {
@@ -325,13 +543,21 @@ function onDialogClose(dialogName: 'archive' | 'restore' | 'location') {
 }
 
 onMounted(async () => {
+  if (isAdmin.value) {
+    try {
+      await apiConnect.post('/tree-governance/admin/municipality-review/scan', {})
+    } catch (error) {
+      errorMessage.value = apiMessage(error, 'Não foi possível verificar os cadastros legados.')
+    }
+  }
   await load()
+  await loadLegacyReviewQueue()
   const archiveTreeId = route.query.archiveTreeId
   if (typeof archiveTreeId !== 'string' || !archiveTreeId) return
   try {
     await openArchive(archiveTreeId)
   } finally {
-    await router.replace({ name: 'ManagerTrees' })
+    await router.replace({ name: String(route.name || (isAdmin.value ? 'AdminTrees' : 'ManagerTrees')) })
   }
 })
 
@@ -348,7 +574,7 @@ onBeforeUnmount(() => {
     <section class="tw:mx-auto tw:max-w-7xl" aria-labelledby="manager-trees-title">
       <header class="tw:flex tw:flex-wrap tw:items-end tw:justify-between tw:gap-4">
         <div>
-          <p class="tw:text-sm tw:font-semibold tw:uppercase tw:tracking-wide tw:text-mt-forest">Inventário da empresa</p>
+          <p class="tw:text-sm tw:font-semibold tw:uppercase tw:tracking-wide tw:text-mt-forest">Inventário MapTree</p>
           <h1 id="manager-trees-title" class="tw:mt-1 tw:text-3xl tw:font-bold tw:tracking-tight tw:text-mt-forest">Gerenciar árvores</h1>
           <p class="tw:mt-2 tw:max-w-2xl tw:text-sm tw:leading-6 tw:text-mt-text-muted">
             Encontre registros, corrija posições e arquive cadastros indevidos. Árvores arquivadas podem ser restauradas com o mesmo histórico.
@@ -361,18 +587,56 @@ onBeforeUnmount(() => {
 
       <p v-if="successMessage" class="manager-message manager-message--success tw:mt-5 tw:rounded-lg tw:border tw:p-4 tw:text-sm" role="status" aria-live="polite">{{ successMessage }}</p>
       <p v-if="errorMessage" class="manager-message manager-message--error tw:mt-5 tw:rounded-lg tw:border tw:p-4 tw:text-sm" role="alert">{{ errorMessage }}</p>
+      <button
+        v-if="municipalityRefreshNeeded"
+        type="button"
+        class="inventory-action tw:mt-3 tw:min-h-10 tw:rounded-lg tw:px-3 tw:text-sm tw:font-semibold"
+        :disabled="municipalityRefreshLoading"
+        @click="retryMunicipalityRefresh"
+      >{{ municipalityRefreshLoading ? 'Atualizando estado…' : 'Atualizar estado da revisão' }}</button>
 
       <div class="tw:mt-7 tw:rounded-2xl tw:border tw:border-mt-border tw:bg-mt-surface tw:p-4 tw:shadow-sm sm:tw:p-6">
+        <div class="tw:mb-5 tw:flex tw:flex-wrap tw:gap-2" role="tablist" aria-label="Origem do inventário">
+          <button type="button" role="tab" :aria-selected="scope === 'MAPTREE'" class="tw:min-h-11 tw:rounded-lg tw:border tw:px-4 tw:text-sm tw:font-semibold tw:focus-visible:outline-2 tw:focus-visible:outline-offset-2 tw:focus-visible:outline-mt-forest" :class="scope === 'MAPTREE' ? 'tw:border-mt-forest tw:bg-mt-forest tw:text-mt-canvas' : 'tw:border-mt-text-muted tw:bg-mt-surface tw:text-mt-text-muted'" @click="changeScope('MAPTREE')">Base MapTree</button>
+          <button type="button" role="tab" :aria-selected="scope === 'COMPANY'" class="tw:min-h-11 tw:rounded-lg tw:border tw:px-4 tw:text-sm tw:font-semibold tw:focus-visible:outline-2 tw:focus-visible:outline-offset-2 tw:focus-visible:outline-mt-forest" :class="scope === 'COMPANY' ? 'tw:border-mt-forest tw:bg-mt-forest tw:text-mt-canvas' : 'tw:border-mt-text-muted tw:bg-mt-surface tw:text-mt-text-muted'" @click="changeScope('COMPANY')">Cadastros da empresa</button>
+          <button v-if="scope === 'MAPTREE' && !isAdmin" type="button" class="inventory-action tw:min-h-11 tw:rounded-lg tw:border tw:border-mt-text-muted tw:px-4 tw:text-sm tw:font-semibold tw:text-mt-ink" :aria-pressed="historyOpen" @click="toggleLocalHistory">{{ historyOpen ? 'Fechar histórico' : 'Histórico de remoções locais' }}</button>
+        </div>
+        <section v-if="isAdmin && scope === 'MAPTREE'" class="tw:mb-6 tw:rounded-xl tw:border tw:border-mt-border tw:bg-mt-surface-soft tw:p-4" aria-label="Fila de revisão de cadastros legados">
+          <div class="tw:flex tw:flex-wrap tw:items-center tw:justify-between tw:gap-3">
+            <div><h2 class="tw:font-semibold tw:text-mt-forest">Revisão de cadastros legados</h2><p class="tw:mt-1 tw:text-sm tw:text-mt-text-muted">Confirme a autoria e o município antes de publicar registros antigos.</p></div>
+            <button type="button" class="inventory-action tw:min-h-10 tw:rounded-lg tw:border tw:border-mt-text-muted tw:px-3 tw:text-sm tw:font-semibold tw:text-mt-ink" :disabled="legacyReviewLoading" @click="scanLegacyReviewQueue">{{ legacyReviewLoading ? 'Verificando…' : 'Verificar cadastros antigos' }}</button>
+          </div>
+          <p v-if="legacyReviewLoading && !legacyReviewEntries.length" class="tw:mt-3 tw:text-sm tw:text-mt-text-muted" role="status">Carregando fila…</p>
+          <p v-else-if="!legacyReviewEntries.length" class="tw:mt-3 tw:text-sm tw:text-mt-text-muted">Nenhum cadastro legado aguardando revisão.</p>
+          <ul v-else class="tw:mt-3 tw:divide-y tw:divide-mt-border">
+            <li v-for="entry in legacyReviewEntries" :key="entry.treeId" class="tw:flex tw:flex-wrap tw:items-center tw:justify-between tw:gap-3 tw:py-3">
+              <div><p class="tw:text-sm tw:font-semibold tw:text-mt-ink">{{ entry.tree.species?.commonName || 'Espécie não identificada' }} · #{{ entry.treeId }}</p><p class="tw:mt-1 tw:text-xs tw:text-mt-text-muted">Autor: {{ entry.tree.createdBy?.name || entry.tree.createdBy?.email || 'não identificado' }} · {{ entry.tree.createdBy?.role || 'sem perfil' }} <span v-if="entry.tree.organization"> · {{ entry.tree.organization.name }}</span></p><p class="tw:mt-1 tw:text-xs tw:text-mt-text-muted">{{ entry.status === 'NEEDS_MANUAL_REVIEW' ? 'Origem ou município incerto' : `Sugestão IBGE ${entry.suggestedCode || 'indisponível'}` }} · {{ Number(entry.tree.latitude).toFixed(5) }}, {{ Number(entry.tree.longitude).toFixed(5) }}</p></div>
+              <button type="button" class="restore-action tw:min-h-10 tw:rounded-lg tw:px-3 tw:text-sm tw:font-semibold" :disabled="Boolean(municipalityActionTreeId || entry.tree.organizationId || entry.tree.organization)" :aria-busy="municipalityActionTreeId === entry.treeId" @click="confirmLegacyTree(entry)">{{ municipalityActionTreeId === entry.treeId ? 'Atribuindo…' : 'Atribuir município' }}</button>
+            </li>
+          </ul>
+        </section>
         <div class="tw:flex tw:flex-col tw:gap-4 lg:tw:flex-row lg:tw:items-end lg:tw:justify-between">
           <label class="tw:block tw:w-full lg:tw:max-w-xl">
             <span class="tw:text-sm tw:font-semibold tw:text-mt-ink">Buscar no inventário</span>
-            <span class="tw:sr-only">por código, espécie ou endereço</span>
-            <input v-model="search" type="search" autocomplete="off" placeholder="Código, espécie ou endereço" class="tw:mt-1.5 tw:min-h-12 tw:w-full tw:rounded-lg tw:border tw:border-mt-text-muted tw:bg-mt-surface tw:px-3 tw:text-sm tw:text-mt-ink tw:placeholder:text-mt-text-muted tw:outline-none tw:focus:border-mt-forest tw:focus-visible:outline-2 tw:focus-visible:outline-offset-2 tw:focus-visible:outline-mt-forest" @input="scheduleSearch" />
+            <span class="tw:sr-only">por código, nome, espécie ou endereço</span>
+            <input v-model="search" type="search" autocomplete="off" placeholder="Código, nome, espécie ou endereço" class="tw:mt-1.5 tw:min-h-12 tw:w-full tw:rounded-lg tw:border tw:border-mt-text-muted tw:bg-mt-surface tw:px-3 tw:text-sm tw:text-mt-ink tw:placeholder:text-mt-text-muted tw:outline-none tw:focus:border-mt-forest tw:focus-visible:outline-2 tw:focus-visible:outline-offset-2 tw:focus-visible:outline-mt-forest" @input="scheduleSearch" />
           </label>
           <div class="tw:flex tw:flex-wrap tw:gap-2" role="group" aria-label="Filtrar árvores">
             <button v-for="filter in filters" :key="filter.value" type="button" class="tw:min-h-10 tw:rounded-full tw:border tw:px-4 tw:text-sm tw:font-semibold tw:focus-visible:outline-2 tw:focus-visible:outline-offset-2 tw:focus-visible:outline-mt-forest" :class="status === filter.value ? 'tw:border-mt-forest tw:bg-mt-forest tw:text-mt-canvas' : 'tw:border-mt-text-muted tw:bg-mt-surface tw:text-mt-text-muted tw:hover:bg-mt-surface-soft'" :aria-pressed="status === filter.value" @click="changeFilter(filter.value)">{{ filter.label }}</button>
           </div>
         </div>
+
+        <section v-if="historyOpen && scope === 'MAPTREE' && !isAdmin" class="tw:mt-6 tw:rounded-xl tw:border tw:border-mt-border tw:bg-mt-surface-soft tw:p-4" aria-label="Histórico de remoções locais">
+          <h2 class="tw:font-semibold tw:text-mt-forest">Árvores removidas da visibilidade da empresa</h2>
+          <p v-if="historyLoading" class="tw:mt-3 tw:text-sm tw:text-mt-text-muted" role="status">Carregando histórico…</p>
+          <p v-else-if="!historyEntries.length" class="tw:mt-3 tw:text-sm tw:text-mt-text-muted">Nenhuma remoção local registrada.</p>
+          <ul v-else class="tw:mt-3 tw:divide-y tw:divide-mt-border">
+            <li v-for="entry in historyEntries" :key="entry.id" class="tw:flex tw:flex-wrap tw:items-center tw:justify-between tw:gap-3 tw:py-3">
+              <div><p class="tw:text-sm tw:font-semibold tw:text-mt-ink">{{ entry.tree?.species?.commonName || entry.snapshot?.species?.commonName || 'Árvore' }} · #{{ entry.tree?.id || entry.snapshot?.treeId || '—' }}</p><p class="tw:mt-1 tw:text-xs tw:text-mt-text-muted">{{ entry.reason }} · {{ new Date(entry.createdAt).toLocaleDateString('pt-BR') }}<span v-if="entry.restoredAt"> · restaurada em {{ new Date(entry.restoredAt).toLocaleDateString('pt-BR') }}</span></p></div>
+              <button v-if="!entry.restoredAt" type="button" class="restore-action tw:min-h-10 tw:rounded-lg tw:px-3 tw:text-sm tw:font-semibold" @click="restoreLocalRemoval(entry.id)">Restaurar para a empresa</button>
+            </li>
+          </ul>
+        </section>
 
         <div v-if="loading" class="tw:mt-6 tw:space-y-3" role="status" aria-label="Carregando inventário">
           <div v-for="row in 3" :key="row" class="tw:h-24 tw:animate-pulse tw:rounded-xl tw:bg-mt-surface-soft"></div>
@@ -385,17 +649,29 @@ onBeforeUnmount(() => {
           <li v-for="tree in items" :key="tree.id" class="tw:flex tw:flex-col tw:gap-4 tw:py-5 first:tw:pt-0 last:tw:pb-0 lg:tw:flex-row lg:tw:items-center lg:tw:justify-between">
             <div class="tw:min-w-0">
               <div class="tw:flex tw:flex-wrap tw:items-center tw:gap-2">
-                <h2 class="tw:font-semibold tw:text-mt-forest">{{ tree.species?.commonName || 'Espécie não identificada' }}</h2>
+                <h2 class="tw:font-semibold tw:text-mt-forest">{{ tree.name || tree.species?.commonName || 'Espécie não identificada' }}</h2>
                 <span class="inventory-tag tw:rounded-full tw:px-2.5 tw:py-1 tw:text-xs tw:font-medium">#{{ tree.id }}</span>
-                <span v-if="tree.archivedAt" class="inventory-tag inventory-tag--warning tw:rounded-full tw:px-2.5 tw:py-1 tw:text-xs tw:font-semibold">Arquivada</span>
+                <span v-if="tree.source === 'MAPTREE'" class="inventory-tag inventory-tag--info tw:rounded-full tw:px-2.5 tw:py-1 tw:text-xs tw:font-semibold">Base MapTree</span>
+                <span v-if="tree.source === 'MAPTREE' && tree.verificationStatus !== 'CONFIRMED'" class="inventory-tag inventory-tag--warning tw:rounded-full tw:px-2.5 tw:py-1 tw:text-xs tw:font-semibold">Pendente de conferência</span>
+                <span v-else-if="tree.source === 'MAPTREE'" class="inventory-tag inventory-tag--success tw:rounded-full tw:px-2.5 tw:py-1 tw:text-xs tw:font-semibold">Confirmada</span>
+                <span v-if="tree.archivedAt || tree.isMunicipallyArchived" class="inventory-tag inventory-tag--warning tw:rounded-full tw:px-2.5 tw:py-1 tw:text-xs tw:font-semibold">Arquivada</span>
                 <span v-else-if="tree.inspectionPending" class="inventory-tag inventory-tag--info tw:rounded-full tw:px-2.5 tw:py-1 tw:text-xs tw:font-semibold">Vistoria pendente</span>
                 <span v-else class="inventory-tag inventory-tag--success tw:rounded-full tw:px-2.5 tw:py-1 tw:text-xs tw:font-semibold">Ativa</span>
               </div>
+              <p v-if="tree.name && tree.species?.commonName" class="tw:mt-1 tw:text-sm tw:text-mt-text-muted">Espécie: {{ tree.species.commonName }}</p>
               <p v-if="tree.species?.scientificName" class="tw:mt-1 tw:text-sm tw:italic tw:text-mt-text-muted">{{ tree.species.scientificName }}</p>
               <p class="tw:mt-2 tw:text-sm tw:text-mt-ink">{{ tree.address || 'Endereço não informado' }}</p>
               <p class="tw:mt-1 tw:text-xs tw:text-mt-text-muted">{{ formatPoint(tree) }} <span v-if="tree.archivedAt"> · arquivada em {{ new Date(tree.archivedAt).toLocaleDateString('pt-BR') }}</span></p>
             </div>
-            <div class="tw:flex tw:flex-wrap tw:gap-2 lg:tw:shrink-0">
+            <div v-if="scope === 'MAPTREE'" class="tw:flex tw:flex-wrap tw:gap-2 lg:tw:shrink-0">
+              <button v-if="confirmationPermissionNeedsRefresh(tree) && !tree.isMunicipallyArchived" type="button" class="inventory-action tw:min-h-10 tw:rounded-lg tw:px-3 tw:text-sm tw:font-semibold" @click="refreshManagedTree(tree)">Atualizar permissão</button>
+              <button v-else-if="canConfirmBaseTree(tree) && !tree.isMunicipallyArchived" type="button" class="restore-action tw:min-h-10 tw:rounded-lg tw:px-3 tw:text-sm tw:font-semibold" :disabled="Boolean(municipalityActionTreeId)" :aria-busy="municipalityActionTreeId === tree.id" @click="confirmBaseTree(tree)">{{ municipalityActionTreeId === tree.id ? 'Confirmando…' : 'Confirmar árvore neste ponto' }}</button>
+              <button v-if="!isAdmin && tree.canReviewMunicipality && !tree.isMunicipallyArchived" type="button" class="inventory-action tw:min-h-10 tw:rounded-lg tw:border tw:border-mt-text-muted tw:px-3 tw:text-sm tw:font-semibold tw:text-mt-ink" @click="removeBaseTreeLocally(tree)">Árvore não encontrada no local</button>
+              <button v-if="isAdmin && !tree.isMunicipallyArchived" type="button" class="archive-action tw:min-h-10 tw:rounded-lg tw:border tw:px-3 tw:text-sm tw:font-semibold" @click="archiveBaseTree(tree)">Arquivar para todos</button>
+              <button v-if="isAdmin && tree.isMunicipallyArchived" type="button" class="restore-action tw:min-h-10 tw:rounded-lg tw:px-4 tw:text-sm tw:font-semibold" @click="restoreBaseTree(tree)">Restaurar</button>
+            </div>
+            <div v-else-if="scope === 'COMPANY' && !isAdmin" class="tw:flex tw:flex-wrap tw:gap-2 lg:tw:shrink-0">
+              <button v-if="tree.isMine && !tree.archivedAt" type="button" class="inventory-action tw:min-h-10 tw:rounded-lg tw:border tw:border-mt-text-muted tw:bg-mt-surface tw:px-3 tw:text-sm tw:font-semibold tw:text-mt-ink tw:hover:bg-mt-surface-soft tw:focus-visible:outline-2 tw:focus-visible:outline-offset-2 tw:focus-visible:outline-mt-forest" @click="editTreeIdentification(tree)">Editar nome e espécie</button>
               <button v-if="!tree.archivedAt" type="button" class="inventory-action tw:min-h-10 tw:rounded-lg tw:border tw:border-mt-text-muted tw:bg-mt-surface tw:px-3 tw:text-sm tw:font-semibold tw:text-mt-ink tw:hover:bg-mt-surface-soft tw:focus-visible:outline-2 tw:focus-visible:outline-offset-2 tw:focus-visible:outline-mt-forest" @click="openLocation(tree)">Editar localização</button>
               <button v-if="!tree.archivedAt" type="button" class="archive-action tw:min-h-10 tw:rounded-lg tw:border tw:px-3 tw:text-sm tw:font-semibold tw:focus-visible:outline-2 tw:focus-visible:outline-offset-2 tw:focus-visible:outline-mt-forest" @click="openArchive(tree.id)">Excluir do inventário</button>
               <button v-else type="button" class="restore-action tw:min-h-10 tw:rounded-lg tw:px-4 tw:text-sm tw:font-semibold tw:focus-visible:outline-2 tw:focus-visible:outline-offset-2 tw:focus-visible:outline-mt-forest" @click="openRestore(tree)">Restaurar</button>

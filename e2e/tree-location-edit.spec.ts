@@ -3,10 +3,16 @@ import { expect, test, type Page } from '@playwright/test'
 const originalUpdatedAt = '2026-11-17T13:00:00.000Z'
 const locationAxisForWidth = (width: number): 'x' | 'y' => (width < 600 ? 'y' : 'x')
 type TreeOverrides = Partial<{
+  name: string | null
+  source: string
   status: string
   effectiveStatus: string
   lastPruneDate: string | null
   vigor: string
+  municipalityCode: string | null
+  reviewState: string | null
+  verificationStatus: string | null
+  canConfirmMunicipality: boolean
 }>
 
 function makeTree(status = 'NORMAL', overrides: TreeOverrides = {}) {
@@ -42,14 +48,18 @@ async function openMap(
   theme: 'light' | 'dark' = 'light',
   includeSecondTree = false,
   treeOverrides: TreeOverrides = {},
+  secondTreeName?: string,
+  markerSize: 'small' | 'medium' | 'large' = 'medium',
+  organizationActive = true,
 ) {
   const base = test.info().project.use.baseURL as string
   const uiOrigin = new URL(base).origin
   let storedTree = { ...makeTree(treeStatus, treeOverrides), createdById: treeAuthor }
   const secondTree = {
-    ...makeTree('TO_PRUNE', { lastPruneDate: '2026-11-18T15:00:00.000Z' }),
+    ...makeTree('TO_PRUNE', { lastPruneDate: '2026-11-18T15:00:00.000Z', source: 'USER' }),
     id: 'tree-2',
     createdById: treeAuthor,
+    name: secondTreeName,
     latitude: -3.7344,
     species: {
       id: 'sp-2',
@@ -65,10 +75,16 @@ async function openMap(
   await page.setViewportSize({ width, height: width < 600 ? 844 : 900 })
   await page.context().grantPermissions(['geolocation'])
   await page.context().setGeolocation({ latitude: -3.7289, longitude: -38.5267 })
-  await page.addInitScript((preference) => {
+  await page.addInitScript(({ preference, userId, markerSize }) => {
     localStorage.setItem('accessToken', 'playwright-test-token')
     localStorage.setItem('maptree:theme-preference', preference)
-  }, theme)
+    localStorage.setItem(`maptree:tree-marker-size:v1:${encodeURIComponent(userId)}`, markerSize)
+    localStorage.setItem(`map-registration-tutorial:v2:${userId}:company-1`, 'completed')
+  }, {
+    preference: theme,
+    userId: role === 'MANAGER' ? 'manager-1' : role === 'ADMIN' ? 'admin-1' : 'employee-1',
+    markerSize,
+  })
   await page.route('**/*', (route) =>
     new URL(route.request().url()).origin === uiOrigin ? route.continue() : route.abort(),
   )
@@ -84,7 +100,7 @@ async function openMap(
           email: 'map@example.test',
           role,
           isActive: true,
-          organization: { id: 'company-1', name: 'Empresa de teste' },
+          organization: { id: 'company-1', name: 'Empresa de teste', isActive: organizationActive },
         },
       })
     }
@@ -95,6 +111,15 @@ async function openMap(
       return route.fulfill({ status: 200, json: secondTree })
     }
     if (url.pathname === '/api/trees/tree-1/location' && request.method() === 'PATCH') {
+      patchPayloads.push(request.postDataJSON() as Record<string, unknown>)
+      storedTree = {
+        ...storedTree,
+        ...patchPayloads.at(-1),
+        updatedAt: '2026-11-17T14:00:00.000Z',
+      }
+      return route.fulfill({ status: 200, json: storedTree })
+    }
+    if (url.pathname === '/api/trees/tree-1' && request.method() === 'PATCH') {
       patchPayloads.push(request.postDataJSON() as Record<string, unknown>)
       storedTree = {
         ...storedTree,
@@ -120,9 +145,156 @@ async function openMap(
   await page.goto(mapPath)
   await expect(page.locator('#pruning-map-container')).toBeVisible()
   await expect(page.locator('.locating-overlay')).toBeHidden()
-  await expect(page.locator('.tree-icon-marker')).toBeVisible({ timeout: 15_000 })
+  await expect(page.locator('.tree-icon-marker').first()).toBeVisible({ timeout: 15_000 })
   return { pageErrors, patchPayloads, readStoredTree: () => storedTree }
 }
+
+test('gestor sem empresa ativa mantém leitura da Base MapTree sem ações de escrita', async ({ page }) => {
+  const { pageErrors } = await openMap(
+    page,
+    'MANAGER',
+    1280,
+    'admin-1',
+    'NORMAL',
+    'light',
+    false,
+    {
+      source: 'MAPTREE',
+      municipalityCode: '2304400',
+      reviewState: 'PENDING',
+      verificationStatus: 'PENDING',
+      canConfirmMunicipality: false,
+    },
+    undefined,
+    'medium',
+    false,
+  )
+
+  const marker = page.locator('.tree-icon-marker').first()
+  await marker.evaluate((element) => (element as HTMLElement).click())
+  await expect(page.locator('.ai-drawer')).toBeVisible()
+  await expect(page.getByTestId('tree-origin-card')).toContainText('Base MapTree')
+  await expect(page.getByTestId('confirm-map-tree-municipality')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Editar localização' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Registrar poda desta árvore' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Registrar vistoria de ninhos' })).toHaveCount(0)
+  expect(pageErrors).toEqual([])
+})
+
+test('redimensiona o marcador sem perder a árvore selecionada nem o enquadramento', async ({ page }) => {
+  await openMap(page, 'USER', 1280)
+  const treeReads: string[] = []
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname.startsWith('/api/trees')) treeReads.push(request.url())
+  })
+
+  const marker = page.locator('.tree-icon-marker').first()
+  const initialImage = marker.locator('img')
+  await expect(initialImage).toHaveCSS('width', '22px')
+  await marker.evaluate((element) => (element as HTMLElement).click())
+  const analysisDrawer = page.locator('.ai-drawer')
+  await expect(analysisDrawer).toBeVisible()
+  await expect(page.getByText('Previsão indisponível')).toBeVisible()
+
+  const before = await page.locator('#pruning-map-container').evaluate((element) => ({
+    zoom: element.getAttribute('data-map-zoom'),
+    latitude: element.getAttribute('data-map-center-lat'),
+    longitude: element.getAttribute('data-map-center-lng'),
+  }))
+  const readsBeforeResize = treeReads.length
+
+  await page.getByRole('button', { name: 'Configurações do mapa' }).click()
+  const sizeControl = page.getByRole('combobox', { name: 'Tamanho dos ícones' })
+  await sizeControl.focus()
+  await sizeControl.press('ArrowDown')
+  await expect(page.getByRole('listbox')).toBeVisible()
+  await page.getByRole('option', { name: 'Grande' }).click()
+  await expect
+    .poll(() =>
+      page
+        .locator('.tree-icon-marker img')
+        .first()
+        .evaluate((image) => getComputedStyle(image).width),
+    )
+    .toBe('28px')
+  await expect(analysisDrawer).toBeVisible()
+  await expect(page.getByTestId('tree-marker-size')).toContainText('Grande')
+  expect(await page.evaluate(() => localStorage.getItem('maptree:tree-marker-size:v1:employee-1'))).toBe('large')
+  expect(treeReads).toHaveLength(readsBeforeResize)
+  expect(
+    await page.locator('#pruning-map-container').evaluate((element) => ({
+      zoom: element.getAttribute('data-map-zoom'),
+      latitude: element.getAttribute('data-map-center-lat'),
+      longitude: element.getAttribute('data-map-center-lng'),
+    })),
+  ).toEqual(before)
+})
+
+test('editar o nome atualiza somente a árvore selecionada', async ({ page }) => {
+  const { patchPayloads, readStoredTree } = await openMap(
+    page,
+    'MANAGER',
+    1280,
+    'manager-1',
+    'NORMAL',
+    'light',
+    true,
+    { name: 'Árvore original' },
+    'Árvore vizinha',
+  )
+  const targetMarker = page.locator('.tree-icon-marker[aria-label*="identificação tree-1"]')
+  const neighborMarker = page.locator('.tree-icon-marker[aria-label*="identificação tree-2"]')
+  await expect(targetMarker).toBeVisible()
+  await expect(neighborMarker).toBeVisible()
+  await targetMarker.click()
+
+  const drawer = page.locator('.ai-drawer')
+  await expect(drawer.getByTestId('ai-drawer-tree-name')).toHaveText('Árvore original')
+  await drawer.getByRole('button', { name: 'Editar nome e espécie' }).click()
+  await page.getByTestId('map-tree-identity-name').locator('input').fill('Árvore renomeada')
+  await page.getByRole('button', { name: 'Salvar alterações' }).click()
+
+  await expect(drawer.getByTestId('ai-drawer-tree-name')).toHaveText('Árvore renomeada')
+  expect(patchPayloads).toHaveLength(1)
+  expect(patchPayloads[0]).toMatchObject({ name: 'Árvore renomeada', idSpecies: 'sp-1' })
+  expect(readStoredTree()).toMatchObject({ name: 'Árvore renomeada' })
+
+  await neighborMarker.click()
+  await expect(drawer.getByTestId('ai-drawer-tree-name')).toHaveText('Árvore vizinha')
+})
+
+test('identifica a origem nos marcadores e registra uma prévia visual', async ({ page }) => {
+  await openMap(
+    page,
+    'MANAGER',
+    1280,
+    'manager-1',
+    'CRITICAL',
+    'light',
+    true,
+    { name: 'Ipê da Base', source: 'MAPTREE' },
+    undefined,
+    'large',
+  )
+  const baseMarker = page.locator('.tree-icon-marker[aria-label*="identificação tree-1"]')
+  const userMarker = page.locator('.tree-icon-marker[aria-label*="identificação tree-2"]')
+  await expect(baseMarker).toBeVisible()
+  await expect(userMarker).toBeVisible()
+  await expect(baseMarker.locator('.tree-map-origin-badge')).toHaveText('M')
+  await expect(userMarker.locator('.tree-map-origin-badge')).toHaveCount(0)
+  await expect(baseMarker.locator('img')).toHaveAttribute('style', /#b71c1c/i)
+  await expect(page.getByText('= Base MapTree')).toBeVisible()
+  await page.screenshot({ path: '/tmp/maptree-origin-preview.png', fullPage: false })
+
+  for (let step = 0; step < 5; step++) {
+    await page.locator('.leaflet-control-zoom-out').click()
+  }
+  const groupMarker = page.locator('.tree-cluster-icon')
+  await expect(groupMarker).toBeVisible()
+  await expect(groupMarker.locator('.tree-map-origin-badge')).toHaveText('M')
+  await expect(groupMarker.locator('[aria-label*="inclui Base MapTree"]')).toHaveCount(1)
+  await page.screenshot({ path: '/tmp/maptree-origin-cluster-preview.png', fullPage: false })
+})
 
 test('map ocupa a altura total da viewport sem faixa vazia embaixo', async ({ page }) => {
   await openMap(page, 'USER', 1280)
