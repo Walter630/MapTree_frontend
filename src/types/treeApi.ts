@@ -2,6 +2,7 @@ import type { AiPrediction, MaintenanceSchedule, Measurement, Soil } from '@/plu
 
 export interface TreeApiRecord {
   id: string
+  organizationId?: string | null
   name?: string | null
   createdById?: string | null
   source?: 'MAPTREE' | 'USER' | string
@@ -10,7 +11,8 @@ export interface TreeApiRecord {
   canConfirmMunicipality?: boolean
   municipalityCode?: string | null
   verificationStatus?: 'PENDING' | 'CONFIRMED' | string
-  reviewState?: string
+  reviewState?: string | null
+  isMunicipallyArchived?: boolean | null
   reviewedAt?: string | Date | null
   reviewedById?: string | null
   updatedAt?: string | Date | null

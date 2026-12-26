@@ -9,6 +9,10 @@ type TreeOverrides = Partial<{
   effectiveStatus: string
   lastPruneDate: string | null
   vigor: string
+  municipalityCode: string | null
+  reviewState: string | null
+  verificationStatus: string | null
+  canConfirmMunicipality: boolean
 }>
 
 function makeTree(status = 'NORMAL', overrides: TreeOverrides = {}) {
@@ -46,6 +50,7 @@ async function openMap(
   treeOverrides: TreeOverrides = {},
   secondTreeName?: string,
   markerSize: 'small' | 'medium' | 'large' = 'medium',
+  organizationActive = true,
 ) {
   const base = test.info().project.use.baseURL as string
   const uiOrigin = new URL(base).origin
@@ -95,7 +100,7 @@ async function openMap(
           email: 'map@example.test',
           role,
           isActive: true,
-          organization: { id: 'company-1', name: 'Empresa de teste' },
+          organization: { id: 'company-1', name: 'Empresa de teste', isActive: organizationActive },
         },
       })
     }
@@ -143,6 +148,38 @@ async function openMap(
   await expect(page.locator('.tree-icon-marker').first()).toBeVisible({ timeout: 15_000 })
   return { pageErrors, patchPayloads, readStoredTree: () => storedTree }
 }
+
+test('gestor sem empresa ativa mantém leitura da Base MapTree sem ações de escrita', async ({ page }) => {
+  const { pageErrors } = await openMap(
+    page,
+    'MANAGER',
+    1280,
+    'admin-1',
+    'NORMAL',
+    'light',
+    false,
+    {
+      source: 'MAPTREE',
+      municipalityCode: '2304400',
+      reviewState: 'PENDING',
+      verificationStatus: 'PENDING',
+      canConfirmMunicipality: false,
+    },
+    undefined,
+    'medium',
+    false,
+  )
+
+  const marker = page.locator('.tree-icon-marker').first()
+  await marker.evaluate((element) => (element as HTMLElement).click())
+  await expect(page.locator('.ai-drawer')).toBeVisible()
+  await expect(page.getByTestId('tree-origin-card')).toContainText('Base MapTree')
+  await expect(page.getByTestId('confirm-map-tree-municipality')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Editar localização' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Registrar poda desta árvore' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Registrar vistoria de ninhos' })).toHaveCount(0)
+  expect(pageErrors).toEqual([])
+})
 
 test('redimensiona o marcador sem perder a árvore selecionada nem o enquadramento', async ({ page }) => {
   await openMap(page, 'USER', 1280)

@@ -8,6 +8,8 @@ import type {
   ManagedTreeStatus,
   TreeArchivePreview,
 } from '@/types/treeApi'
+import { assignLegacyTreeMunicipality, confirmExistingTreeMunicipality } from '@/utils/treeMunicipalityReviewApi'
+import { canReviewTreeMunicipality } from '@/utils/treeMunicipalityReviewAccess'
 import { queueTreeMapMutation } from '@/utils/treeMapMutations'
 
 const PAGE_SIZE = 50
@@ -29,6 +31,9 @@ const total = ref(0)
 const loading = ref(true)
 const errorMessage = ref('')
 const successMessage = ref('')
+const municipalityActionTreeId = ref<string | null>(null)
+const municipalityRefreshNeeded = ref(false)
+const municipalityRefreshLoading = ref(false)
 let searchTimer: ReturnType<typeof setTimeout> | undefined
 
 const archiveDialog = ref<HTMLDialogElement | null>(null)
@@ -118,7 +123,7 @@ function versionOf(tree: ManagedTreeRecord) {
   return tree.updatedAt instanceof Date ? tree.updatedAt.toISOString() : tree.updatedAt
 }
 
-async function load() {
+async function load(): Promise<boolean> {
   loading.value = true
   errorMessage.value = ''
   try {
@@ -128,10 +133,50 @@ async function load() {
     items.value = data.items
     total.value = data.total
     page.value = data.page
+    return true
   } catch (error) {
     errorMessage.value = apiMessage(error, 'Não foi possível carregar o inventário. Tente novamente.')
+    return false
   } finally {
     loading.value = false
+  }
+}
+
+function canConfirmBaseTree(tree: ManagedTreeRecord) {
+  return canReviewTreeMunicipality(
+    { role: isAdmin.value ? 'ADMIN' : 'MANAGER' },
+    tree,
+  )
+}
+
+function confirmationPermissionNeedsRefresh(tree: ManagedTreeRecord) {
+  const reviewState = tree.reviewState ?? tree.verificationStatus
+  return tree.source === 'MAPTREE' &&
+    (tree.canConfirmMunicipality === undefined || tree.canConfirmMunicipality === null) &&
+    ['PENDING', 'SUGGESTED', 'NEEDS_MANUAL_REVIEW'].includes(reviewState || '')
+}
+
+async function refreshMunicipalityState() {
+  municipalityRefreshLoading.value = true
+  const inventoryLoaded = await load()
+  const queueLoaded = !isAdmin.value || await loadLegacyReviewQueue()
+  municipalityRefreshNeeded.value = !(inventoryLoaded && queueLoaded)
+  municipalityRefreshLoading.value = false
+  return inventoryLoaded && queueLoaded
+}
+
+async function retryMunicipalityRefresh() {
+  if (await refreshMunicipalityState()) {
+    successMessage.value = 'Estado da revisão atualizado. Nenhuma nova confirmação foi enviada.'
+  }
+}
+
+async function refreshManagedTree(tree: ManagedTreeRecord) {
+  try {
+    const { data } = await apiConnect.get<ManagedTreeRecord>(`/trees/${encodeURIComponent(tree.id)}`)
+    items.value = items.value.map((item) => item.id === tree.id ? data : item)
+  } catch (error) {
+    errorMessage.value = apiMessage(error, 'Não foi possível atualizar a permissão desta árvore.')
   }
 }
 
@@ -145,46 +190,66 @@ function changeScope(nextScope: 'MAPTREE' | 'COMPANY') {
 }
 
 async function confirmBaseTree(tree: ManagedTreeRecord) {
-  const municipalityCode = tree.municipalityCode || window.prompt('Código IBGE do município após conferir este ponto:')?.trim()
-  if (!municipalityCode || !/^\d{7}$/.test(municipalityCode)) return
+  if (municipalityActionTreeId.value) return
+  const municipalityCode = tree.municipalityCode?.trim()
+  if (!municipalityCode || !/^\d{7}$/.test(municipalityCode)) {
+    await refreshManagedTree(tree)
+    return
+  }
+  municipalityActionTreeId.value = tree.id
   errorMessage.value = ''
+  successMessage.value = ''
   try {
-    await apiConnect.patch(
-      `/tree-governance/admin/municipality-review/${encodeURIComponent(tree.id)}/confirm`,
-      { municipalityCode },
-    )
-    successMessage.value = 'Árvore confirmada para todos os usuários.'
-    await load()
+    await confirmExistingTreeMunicipality(tree.id, municipalityCode)
+    if (await refreshMunicipalityState()) {
+      successMessage.value = 'Confirmação municipal atualizada a partir do estado persistido.'
+    } else {
+      successMessage.value = 'Confirmação enviada. Não foi possível reler o estado; atualize a consulta antes de continuar.'
+    }
   } catch (error) {
-    errorMessage.value = apiMessage(error, 'Não foi possível confirmar esta árvore.')
+    const message = apiMessage(error, 'Não foi possível confirmar esta árvore.')
+    await refreshMunicipalityState()
+    errorMessage.value = message
+  } finally {
+    municipalityActionTreeId.value = null
   }
 }
 
 async function confirmLegacyTree(entry: LegacyReviewEntry) {
+  if (municipalityActionTreeId.value || entry.tree.organizationId || entry.tree.organization) return
   const municipalityCode = entry.suggestedCode || window.prompt(
     `Código IBGE do município para #${entry.treeId} (${entry.matchedCodes.join(', ') || 'sem correspondência'}):`,
   )?.trim()
   if (!municipalityCode || !/^\d{7}$/.test(municipalityCode)) return
+  municipalityActionTreeId.value = entry.treeId
+  errorMessage.value = ''
+  successMessage.value = ''
   try {
-    await apiConnect.patch(
-      `/tree-governance/admin/municipality-review/${encodeURIComponent(entry.treeId)}/confirm`,
-      { municipalityCode },
-    )
-    successMessage.value = 'Cadastro legado revisado e publicado na Base MapTree.'
-    await Promise.all([load(), loadLegacyReviewQueue()])
+    await assignLegacyTreeMunicipality(entry.treeId, municipalityCode)
+    if (await refreshMunicipalityState()) {
+      successMessage.value = 'Cadastro legado atribuído e revisão recarregada do estado persistido.'
+    } else {
+      successMessage.value = 'Atribuição enviada. Não foi possível reler o estado; atualize a consulta antes de continuar.'
+    }
   } catch (error) {
-    errorMessage.value = apiMessage(error, 'Não foi possível revisar este cadastro legado.')
+    const message = apiMessage(error, 'Não foi possível revisar este cadastro legado.')
+    await refreshMunicipalityState()
+    errorMessage.value = message
+  } finally {
+    municipalityActionTreeId.value = null
   }
 }
 
-async function loadLegacyReviewQueue() {
-  if (!isAdmin.value) return
+async function loadLegacyReviewQueue(): Promise<boolean> {
+  if (!isAdmin.value) return true
   legacyReviewLoading.value = true
   try {
     const { data } = await apiConnect.get<LegacyReviewEntry[]>('/tree-governance/admin/municipality-review')
     legacyReviewEntries.value = data.map((entry) => ({ ...entry, treeId: entry.treeId || entry.tree.id }))
+    return true
   } catch (error) {
     errorMessage.value = apiMessage(error, 'Não foi possível carregar a fila de revisão administrativa.')
+    return false
   } finally {
     legacyReviewLoading.value = false
   }
@@ -505,6 +570,13 @@ onBeforeUnmount(() => {
 
       <p v-if="successMessage" class="manager-message manager-message--success tw:mt-5 tw:rounded-lg tw:border tw:p-4 tw:text-sm" role="status" aria-live="polite">{{ successMessage }}</p>
       <p v-if="errorMessage" class="manager-message manager-message--error tw:mt-5 tw:rounded-lg tw:border tw:p-4 tw:text-sm" role="alert">{{ errorMessage }}</p>
+      <button
+        v-if="municipalityRefreshNeeded"
+        type="button"
+        class="inventory-action tw:mt-3 tw:min-h-10 tw:rounded-lg tw:px-3 tw:text-sm tw:font-semibold"
+        :disabled="municipalityRefreshLoading"
+        @click="retryMunicipalityRefresh"
+      >{{ municipalityRefreshLoading ? 'Atualizando estado…' : 'Atualizar estado da revisão' }}</button>
 
       <div class="tw:mt-7 tw:rounded-2xl tw:border tw:border-mt-border tw:bg-mt-surface tw:p-4 tw:shadow-sm sm:tw:p-6">
         <div class="tw:mb-5 tw:flex tw:flex-wrap tw:gap-2" role="tablist" aria-label="Origem do inventário">
@@ -522,7 +594,7 @@ onBeforeUnmount(() => {
           <ul v-else class="tw:mt-3 tw:divide-y tw:divide-mt-border">
             <li v-for="entry in legacyReviewEntries" :key="entry.treeId" class="tw:flex tw:flex-wrap tw:items-center tw:justify-between tw:gap-3 tw:py-3">
               <div><p class="tw:text-sm tw:font-semibold tw:text-mt-ink">{{ entry.tree.species?.commonName || 'Espécie não identificada' }} · #{{ entry.treeId }}</p><p class="tw:mt-1 tw:text-xs tw:text-mt-text-muted">Autor: {{ entry.tree.createdBy?.name || entry.tree.createdBy?.email || 'não identificado' }} · {{ entry.tree.createdBy?.role || 'sem perfil' }} <span v-if="entry.tree.organization"> · {{ entry.tree.organization.name }}</span></p><p class="tw:mt-1 tw:text-xs tw:text-mt-text-muted">{{ entry.status === 'NEEDS_MANUAL_REVIEW' ? 'Origem ou município incerto' : `Sugestão IBGE ${entry.suggestedCode || 'indisponível'}` }} · {{ Number(entry.tree.latitude).toFixed(5) }}, {{ Number(entry.tree.longitude).toFixed(5) }}</p></div>
-              <button type="button" class="restore-action tw:min-h-10 tw:rounded-lg tw:px-3 tw:text-sm tw:font-semibold" @click="confirmLegacyTree(entry)">Revisar e confirmar município</button>
+              <button type="button" class="restore-action tw:min-h-10 tw:rounded-lg tw:px-3 tw:text-sm tw:font-semibold" :disabled="Boolean(municipalityActionTreeId || entry.tree.organizationId || entry.tree.organization)" :aria-busy="municipalityActionTreeId === entry.treeId" @click="confirmLegacyTree(entry)">{{ municipalityActionTreeId === entry.treeId ? 'Atribuindo…' : 'Atribuir município' }}</button>
             </li>
           </ul>
         </section>
@@ -576,7 +648,8 @@ onBeforeUnmount(() => {
             </div>
             <div class="tw:flex tw:flex-wrap tw:gap-2 lg:tw:shrink-0">
               <button v-if="scope === 'COMPANY' && !isAdmin && tree.isMine && !tree.archivedAt" type="button" class="inventory-action tw:min-h-10 tw:rounded-lg tw:border tw:border-mt-text-muted tw:bg-mt-surface tw:px-3 tw:text-sm tw:font-semibold tw:text-mt-ink tw:hover:bg-mt-surface-soft tw:focus-visible:outline-2 tw:focus-visible:outline-offset-2 tw:focus-visible:outline-mt-forest" @click="editTreeIdentification(tree)">Editar nome e espécie</button>
-              <button v-if="scope === 'MAPTREE' && tree.canConfirmMunicipality && tree.reviewState === 'PENDING' && !tree.isMunicipallyArchived" type="button" class="restore-action tw:min-h-10 tw:rounded-lg tw:px-3 tw:text-sm tw:font-semibold" @click="confirmBaseTree(tree)">Confirmar árvore neste ponto</button>
+              <button v-if="scope === 'MAPTREE' && confirmationPermissionNeedsRefresh(tree) && !tree.isMunicipallyArchived" type="button" class="inventory-action tw:min-h-10 tw:rounded-lg tw:px-3 tw:text-sm tw:font-semibold" @click="refreshManagedTree(tree)">Atualizar permissão</button>
+              <button v-else-if="scope === 'MAPTREE' && canConfirmBaseTree(tree) && !tree.isMunicipallyArchived" type="button" class="restore-action tw:min-h-10 tw:rounded-lg tw:px-3 tw:text-sm tw:font-semibold" :disabled="Boolean(municipalityActionTreeId)" :aria-busy="municipalityActionTreeId === tree.id" @click="confirmBaseTree(tree)">{{ municipalityActionTreeId === tree.id ? 'Confirmando…' : 'Confirmar árvore neste ponto' }}</button>
               <button v-if="scope === 'MAPTREE' && !isAdmin && tree.canReviewMunicipality && !tree.isMunicipallyArchived" type="button" class="inventory-action tw:min-h-10 tw:rounded-lg tw:border tw:border-mt-text-muted tw:px-3 tw:text-sm tw:font-semibold tw:text-mt-ink" @click="removeBaseTreeLocally(tree)">Árvore não encontrada no local</button>
               <button v-if="scope === 'MAPTREE' && isAdmin && !tree.isMunicipallyArchived" type="button" class="archive-action tw:min-h-10 tw:rounded-lg tw:border tw:px-3 tw:text-sm tw:font-semibold" @click="archiveBaseTree(tree)">Arquivar para todos</button>
               <button v-if="scope === 'MAPTREE' && isAdmin && tree.isMunicipallyArchived" type="button" class="restore-action tw:min-h-10 tw:rounded-lg tw:px-4 tw:text-sm tw:font-semibold" @click="restoreBaseTree(tree)">Restaurar</button>

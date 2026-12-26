@@ -36,6 +36,17 @@ const tree = {
 
 const listResponse = { data: { items: [tree], total: 1, page: 1, limit: 50 } }
 const preview = { data: { tree, pendingServicesCount: 2, updatedAt: tree.updatedAt } }
+const pendingBaseTree = {
+  ...tree,
+  source: 'MAPTREE',
+  municipalityCode: '2304400',
+  reviewState: 'PENDING',
+  verificationStatus: 'PENDING',
+  canConfirmMunicipality: true,
+}
+const baseListResponse = {
+  data: { items: [pendingBaseTree], total: 1, page: 1, limit: 50 },
+}
 
 function mountPage() {
   return mount(ManagerTreesPage)
@@ -177,5 +188,127 @@ describe('ManagerTreesPage', () => {
       expectedUpdatedAt: tree.updatedAt,
     })
     expect(wrapper.text()).toContain('Localização da árvore tree-101 atualizada')
+  })
+
+  it('confirma uma associação existente pela rota normal e recarrega o resultado persistido', async () => {
+    mocks.get
+      .mockResolvedValueOnce(listResponse)
+      .mockResolvedValueOnce(baseListResponse)
+      .mockResolvedValueOnce({
+        data: { ...baseListResponse.data, items: [{
+          ...pendingBaseTree,
+          reviewState: 'CONFIRMED',
+          verificationStatus: 'CONFIRMED',
+          canConfirmMunicipality: false,
+          reviewedAt: '2026-12-22T20:00:00.000Z',
+          reviewedById: 'manager-a',
+        }] },
+      })
+    mocks.patch.mockResolvedValue({ data: {} })
+    const wrapper = mountPage()
+    await flushPromises()
+
+    await buttonByName(wrapper, 'Base MapTree').trigger('click')
+    await flushPromises()
+    await buttonByName(wrapper, 'Confirmar árvore neste ponto').trigger('click')
+    await flushPromises()
+
+    expect(mocks.patch).toHaveBeenCalledTimes(1)
+    expect(mocks.patch).toHaveBeenCalledWith(
+      '/tree-governance/municipality-review/tree-101/confirm',
+      { municipalityCode: '2304400' },
+    )
+    expect(mocks.get).toHaveBeenLastCalledWith('/trees/inventory/manage', expect.objectContaining({
+      params: expect.objectContaining({ scope: 'MAPTREE' }),
+    }))
+    expect(wrapper.text()).toContain('estado persistido')
+    expect(wrapper.findAll('button').some((button) => button.text().trim() === 'Confirmar árvore neste ponto')).toBe(false)
+  })
+
+  it('does not expose confirmation to a manager without API permission', async () => {
+    mocks.get
+      .mockResolvedValueOnce(listResponse)
+      .mockResolvedValueOnce({
+        data: { ...baseListResponse.data, items: [{ ...pendingBaseTree, canConfirmMunicipality: false }] },
+      })
+    const wrapper = mountPage()
+    await flushPromises()
+
+    await buttonByName(wrapper, 'Base MapTree').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.findAll('button').some((button) => button.text().trim() === 'Confirmar árvore neste ponto')).toBe(false)
+    expect(mocks.patch).not.toHaveBeenCalled()
+  })
+
+  it('uses the ADMIN assignment route for an unassociated legacy review', async () => {
+    const legacyEntry = {
+      treeId: 'legacy-tree',
+      status: 'SUGGESTED',
+      suggestedCode: '2304400',
+      matchedCodes: ['2304400'],
+      tree: { ...tree, id: 'legacy-tree', organizationId: null },
+    }
+    mocks.route.path = '/admin/trees'
+    mocks.get.mockImplementation((path: string) => {
+      if (path === '/tree-governance/admin/municipality-review') return Promise.resolve({ data: [legacyEntry] })
+      return Promise.resolve(listResponse)
+    })
+    mocks.post.mockResolvedValue({ data: {} })
+    mocks.patch.mockResolvedValue({ data: {} })
+    const wrapper = mountPage()
+    await flushPromises()
+
+    await buttonByName(wrapper, 'Atribuir município').trigger('click')
+    await flushPromises()
+
+    expect(mocks.patch).toHaveBeenCalledTimes(1)
+    expect(mocks.patch).toHaveBeenCalledWith(
+      '/tree-governance/admin/municipality-review/legacy-tree/assign',
+      { municipalityCode: '2304400' },
+    )
+    expect(wrapper.text()).toContain('revisão recarregada do estado persistido')
+  })
+
+  it('sends only one confirmation while the first request is still in flight', async () => {
+    let finishConfirmation!: (response: { data: Record<string, never> }) => void
+    mocks.get
+      .mockResolvedValueOnce(listResponse)
+      .mockResolvedValueOnce(baseListResponse)
+      .mockResolvedValueOnce(baseListResponse)
+    mocks.patch.mockReturnValueOnce(new Promise((resolve) => { finishConfirmation = resolve }))
+    const wrapper = mountPage()
+    await flushPromises()
+
+    await buttonByName(wrapper, 'Base MapTree').trigger('click')
+    await flushPromises()
+    const confirmButton = buttonByName(wrapper, 'Confirmar árvore neste ponto')
+    await confirmButton.trigger('click')
+    await confirmButton.trigger('click')
+
+    expect(mocks.patch).toHaveBeenCalledTimes(1)
+    finishConfirmation({ data: {} })
+    await flushPromises()
+  })
+
+  it('refreshes permission after a conflict without retrying the confirmation', async () => {
+    mocks.get
+      .mockResolvedValueOnce(listResponse)
+      .mockResolvedValueOnce(baseListResponse)
+      .mockResolvedValueOnce({
+        data: { ...baseListResponse.data, items: [{ ...pendingBaseTree, canConfirmMunicipality: false }] },
+      })
+    mocks.patch.mockRejectedValue({ response: { status: 409, data: { message: 'A revisão já mudou.' } } })
+    const wrapper = mountPage()
+    await flushPromises()
+
+    await buttonByName(wrapper, 'Base MapTree').trigger('click')
+    await flushPromises()
+    await buttonByName(wrapper, 'Confirmar árvore neste ponto').trigger('click')
+    await flushPromises()
+
+    expect(mocks.patch).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).toContain('A revisão já mudou.')
+    expect(wrapper.findAll('button').some((button) => button.text().trim() === 'Confirmar árvore neste ponto')).toBe(false)
   })
 })

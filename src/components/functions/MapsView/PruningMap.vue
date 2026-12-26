@@ -58,6 +58,7 @@ import { clearTreeCreateAttemptKey, getTreeCreateAttemptKey } from '@/utils/tree
 import { getApiErrorMessage } from '@/utils/apiError'
 import { canEditTreeIdentity } from '@/utils/treeEditPermissions'
 import { canReviewTreeMunicipality } from '@/utils/treeMunicipalityReviewAccess'
+import { confirmExistingTreeMunicipality } from '@/utils/treeMunicipalityReviewApi'
 import { canChooseTreeRegistrationPoint } from '@/utils/treeRegistrationMapTap'
 import {
   applyTreeMapMutationsToIds,
@@ -153,7 +154,7 @@ interface TreeOnMap {
   isMine?: boolean
   canReviewMunicipality?: boolean
   canConfirmMunicipality?: boolean
-  reviewState?: string
+  reviewState?: string | null
   verificationStatus?: string
   municipalityCode?: string | null
   reviewedAt?: string | null
@@ -401,8 +402,16 @@ export default defineComponent({
     const isManagerProfile = computed(
       () => String(appStore.user?.role || '').toUpperCase() === 'MANAGER',
     )
+    const hasActiveManagerOrganization = computed(() =>
+      appStore.user?.role === 'MANAGER' &&
+      Boolean(appStore.user.organization?.id && appStore.user.organization.isActive !== false),
+    )
+    const canCreateTreeInOrganization = computed(() =>
+      appStore.user?.role === 'ADMIN' || hasActiveManagerOrganization.value,
+    )
     const canImportTreeCsv = computed(() =>
-      ['ADMIN', 'MANAGER'].includes(String(appStore.user?.role || '').toUpperCase()),
+      appStore.user?.role === 'ADMIN' ||
+      hasActiveManagerOrganization.value,
     )
     const canAccessSoilLayer = computed(() =>
       ['ADMIN', 'MANAGER'].includes(String(appStore.user?.role || '').toUpperCase()),
@@ -573,6 +582,7 @@ export default defineComponent({
     const snackbarColor = ref('success')
     const selectedTree = ref<TreeOnMap | null>(null)
     const confirmingMunicipalityTreeId = ref<string | null>(null)
+    const municipalityReviewRefreshPendingTreeId = ref<string | null>(null)
     const treeIdentityEditOpen = ref(false)
     const treeIdentityEditingTreeId = ref<string | null>(null)
     const treeIdentityName = ref('')
@@ -713,10 +723,10 @@ export default defineComponent({
     const soilDataError = ref('')
     const quickTreeIsAdmin = computed(() => appStore.user?.role === 'ADMIN')
     const quickTreeCanManageSpecies = computed(() =>
-      appStore.user?.role === 'ADMIN' || appStore.user?.role === 'MANAGER',
+      appStore.user?.role === 'ADMIN' || hasActiveManagerOrganization.value,
     )
     const quickTreeRequiresMunicipalityBoundary = computed(() => !quickTreeTutorialPractice.value)
-    const quickTreeCanConfigureMunicipality = computed(() => appStore.user?.role === 'MANAGER')
+    const quickTreeCanConfigureMunicipality = computed(() => hasActiveManagerOrganization.value)
     const quickTreeSpecies = ref<QuickTreeSpecies[]>([])
     const quickTreeSpeciesId = ref('')
     const quickTreeSpeciesLoaded = ref(false)
@@ -927,6 +937,7 @@ export default defineComponent({
     const quickTreeCanSave = computed(() => {
       const isComplete = activeTreeRegistrationFormat.value === 'complete'
       return Boolean(
+        canCreateTreeInOrganization.value &&
         treeRegistrationPoint.value &&
           selectedQuickTreeSpecies.value &&
           quickTreeBoundaryReady.value &&
@@ -3368,6 +3379,10 @@ export default defineComponent({
         exitTreeRegistrationMode()
         return
       }
+      if (!canCreateTreeInOrganization.value && !quickTreeTutorialPractice.value) {
+        notify('O cadastro de árvores exige um vínculo ativo com uma empresa.', 'info')
+        return
+      }
       if (quickTreeSaving.value) return
 
       const recoveringUncertainSave = Boolean(quickTreeAttemptKey.value && quickTreeSaveError.value)
@@ -3570,6 +3585,7 @@ export default defineComponent({
     }
 
     const saveQuickTree = async () => {
+      if (!canCreateTreeInOrganization.value && !quickTreeTutorialPractice.value) return
       if (quickTreeSaving.value) return
       const retryingUncertainAttempt = Boolean(
         quickTreeAttemptKey.value &&
@@ -3830,6 +3846,7 @@ export default defineComponent({
     }
 
     const openTreePruning = (tree: TreeOnMap) => {
+      if (isManager.value && !hasActiveManagerOrganization.value) return
       const profileBase = currentRoute.path.startsWith('/admin')
         ? '/admin'
         : currentRoute.path.startsWith('/manager')
@@ -3842,7 +3859,7 @@ export default defineComponent({
     }
 
     const beginTreeArchive = (tree: TreeOnMap) => {
-      if (appStore.user?.role !== 'MANAGER') return
+      if (!hasActiveManagerOrganization.value) return
       void router.push({
         path: '/manager/trees',
         query: { archiveTreeId: tree.id },
@@ -3892,7 +3909,7 @@ export default defineComponent({
     }
 
     const beginTreeIdentityEdit = async (tree: TreeOnMap) => {
-      if (!isManager.value || !canEditTree(tree) || treeIdentityLoading.value || treeIdentitySaving.value) return
+      if (!hasActiveManagerOrganization.value || !canEditTree(tree) || treeIdentityLoading.value || treeIdentitySaving.value) return
 
       const request = ++treeIdentityEditRequest
       treeIdentityEditingTreeId.value = tree.id
@@ -4021,7 +4038,7 @@ export default defineComponent({
     const canEditTreeLocation = (tree: TreeOnMap) => {
       const user = appStore.user
       if (!user?.id) return false
-      if (user.role === 'MANAGER') return true
+      if (user.role === 'MANAGER') return hasActiveManagerOrganization.value
       return user.role === 'USER' && tree.createdById === user.id
     }
 
@@ -4041,13 +4058,28 @@ export default defineComponent({
     const canConfirmMunicipalityTree = (tree: TreeOnMap) =>
       canReviewTreeMunicipality(appStore.user, tree)
 
+    const refreshMunicipalityTreeState = async (tree: TreeOnMap) => {
+      try {
+        const { data } = await apiConnect.get<TreeApiRecord>(`/trees/${encodeURIComponent(tree.id)}`)
+        const refreshedTree = parseTreeData(data)
+        if (!refreshedTree) throw new Error('A API não retornou a árvore atualizada.')
+        updateTreeCaches(refreshedTree)
+        renderTrees()
+        municipalityReviewRefreshPendingTreeId.value = null
+        return true
+      } catch {
+        municipalityReviewRefreshPendingTreeId.value = tree.id
+        return false
+      }
+    }
+
     const confirmMunicipalityTree = async (tree: TreeOnMap) => {
       if (!canConfirmMunicipalityTree(tree) || confirmingMunicipalityTreeId.value) return
-      let municipalityCode = tree.municipalityCode?.trim() || ''
+      const municipalityCode = tree.municipalityCode?.trim() || ''
       if (!municipalityCode) {
-        municipalityCode = window.prompt('Código IBGE do município após conferir este ponto:')?.trim() || ''
+        await refreshMunicipalityTreeState(tree)
+        return
       }
-      if (!municipalityCode) return
       if (!/^\d{7}$/.test(municipalityCode)) {
         notify('Informe um código IBGE de 7 dígitos.', 'warning')
         return
@@ -4055,22 +4087,14 @@ export default defineComponent({
 
       confirmingMunicipalityTreeId.value = tree.id
       try {
-        await apiConnect.patch(
-          `/tree-governance/admin/municipality-review/${encodeURIComponent(tree.id)}/confirm`,
-          { municipalityCode },
-        )
-        const confirmedTree: TreeOnMap = {
-          ...tree,
-          municipalityCode,
-          reviewState: 'CONFIRMED',
-          verificationStatus: 'CONFIRMED',
-          reviewedAt: new Date().toISOString(),
-          reviewedById: appStore.user?.id,
+        await confirmExistingTreeMunicipality(tree.id, municipalityCode)
+        if (await refreshMunicipalityTreeState(tree)) {
+          notify('Árvore confirmada e estado persistido recarregado.', 'success')
+        } else {
+          notify('Confirmação enviada. Não foi possível reler o estado; use Atualizar estado para consultar novamente.', 'warning')
         }
-        updateTreeCaches(confirmedTree)
-        renderTrees()
-        notify('Árvore confirmada neste ponto para todos os usuários.', 'success')
       } catch (error) {
+        await refreshMunicipalityTreeState(tree)
         notify(getApiErrorMessage(error, 'Não foi possível confirmar esta árvore.'), 'error')
       } finally {
         confirmingMunicipalityTreeId.value = null
@@ -4637,6 +4661,7 @@ export default defineComponent({
     }
 
     const openNestObservationDialog = () => {
+      if (isManager.value && !hasActiveManagerOrganization.value) return
       if (!selectedTree.value) return
       nestObservationForm.value = {
         quantity:
@@ -5292,8 +5317,11 @@ export default defineComponent({
       snackbarColor,
       selectedTree,
       confirmingMunicipalityTreeId,
+      municipalityReviewRefreshPendingTreeId,
       canConfirmMunicipalityTree,
       confirmMunicipalityTree,
+      refreshMunicipalityTreeState,
+      hasActiveManagerOrganization,
       treeIdentityEditOpen,
       treeIdentityEditingTreeId,
       treeIdentityName,
@@ -5354,6 +5382,7 @@ export default defineComponent({
       quickTreeBoundaryNeedsManager,
       quickTreeCanConfigureMunicipality,
       quickTreeIsAdmin,
+      canCreateTreeInOrganization,
       quickTreeCanManageSpecies,
       quickTreeMunicipalityGeometry,
       quickTreePointOutsideMunicipality,
@@ -5731,7 +5760,7 @@ export default defineComponent({
     </v-card>
 
     <TreeRegistrationCard
-      v-if="treeRegistrationMode && !(quickTreeTutorialPractice && quickTreeTutorialStep === 0)"
+      v-if="treeRegistrationMode && (canCreateTreeInOrganization || quickTreeTutorialPractice) && !(quickTreeTutorialPractice && quickTreeTutorialStep === 0)"
       :map="mapState"
       :point="treeRegistrationPoint"
       :format="activeTreeRegistrationFormat"
@@ -7225,15 +7254,26 @@ export default defineComponent({
           @click="confirmMunicipalityTree(selectedTree)"
         >Confirmar árvore neste ponto</v-btn>
         <v-alert
-          v-else-if="selectedTree.source === 'MAPTREE' && isManager && (selectedTree.reviewState === 'PENDING' || selectedTree.verificationStatus === 'PENDING')"
+          v-else-if="selectedTree.source === 'MAPTREE' && isManager && (selectedTree.canConfirmMunicipality === undefined || selectedTree.canConfirmMunicipality === null) && ['PENDING', 'SUGGESTED', 'NEEDS_MANUAL_REVIEW'].includes(selectedTree.reviewState || selectedTree.verificationStatus || '')"
           class="mt-3"
           density="compact"
           type="info"
           variant="tonal"
           data-testid="tree-municipality-review-permission"
         >Atualize o mapa para carregar a permissão de confirmação.</v-alert>
+        <v-alert
+          v-if="municipalityReviewRefreshPendingTreeId === selectedTree.id"
+          class="mt-3"
+          density="compact"
+          type="warning"
+          variant="tonal"
+          role="status"
+        >
+          A gravação pode ter sido concluída, mas o estado não foi relido.
+          <v-btn size="small" variant="text" @click="refreshMunicipalityTreeState(selectedTree)">Atualizar estado</v-btn>
+        </v-alert>
         <v-card
-          v-if="treeIdentityEditOpen && treeIdentityEditingTreeId === selectedTree.id && isManager"
+          v-if="treeIdentityEditOpen && treeIdentityEditingTreeId === selectedTree.id && hasActiveManagerOrganization"
           class="tree-identity-edit mt-3"
           variant="outlined"
           data-testid="map-tree-identity-editor"
@@ -7302,7 +7342,7 @@ export default defineComponent({
           </v-card-text>
         </v-card>
         <v-btn
-          v-else-if="canEditTree(selectedTree) && isManager"
+          v-else-if="canEditTree(selectedTree) && hasActiveManagerOrganization"
           block
           class="mt-3"
           color="primary"
@@ -7341,7 +7381,7 @@ export default defineComponent({
         </v-card>
 
         <v-btn
-          v-if="selectedTree"
+          v-if="selectedTree && (!isManager || hasActiveManagerOrganization)"
           block
           class="mt-4"
           color="primary"
@@ -7374,7 +7414,7 @@ export default defineComponent({
           Editar localização
         </v-btn>
         <v-btn
-          v-if="selectedTree && $route.path.startsWith('/manager')"
+          v-if="selectedTree && $route.path.startsWith('/manager') && hasActiveManagerOrganization"
           block
           class="mt-2"
           color="error"
@@ -7386,7 +7426,7 @@ export default defineComponent({
         </v-btn>
 
         <v-btn
-          v-if="selectedTree"
+          v-if="selectedTree && (!isManager || hasActiveManagerOrganization)"
           block
           class="mt-2"
           color="green-darken-2"
@@ -7398,7 +7438,7 @@ export default defineComponent({
         </v-btn>
 
         <TreeFieldMeasurement
-          v-if="selectedTree && !selectedTree.isDemoData"
+          v-if="selectedTree && !selectedTree.isDemoData && (!isManager || hasActiveManagerOrganization)"
           :key="`tree-measurement-${selectedTree.id}`"
           :tree-id="selectedTree.id"
           :measurement="fieldMeasurement"

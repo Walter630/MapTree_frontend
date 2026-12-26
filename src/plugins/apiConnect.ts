@@ -117,6 +117,7 @@ export interface User {
   organization?: {
     id: string
     name: string
+    isActive?: boolean
   }
   managerRequest?: Pick<ManagerRequest, 'id' | 'status' | 'version' | 'requestedOrganizationName' | 'municipalityName' | 'municipalityUf' | 'rejectionReason' | 'createdAt' | 'updatedAt'> | null
   isActive: boolean
