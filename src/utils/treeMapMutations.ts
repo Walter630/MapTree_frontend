@@ -1,6 +1,6 @@
 export type TreeMapMutation = {
   treeId: string
-  action: 'ARCHIVED' | 'RESTORED'
+  action: 'ARCHIVED' | 'RESTORED' | 'REFRESH'
 }
 
 const STORAGE_KEY = 'maptree:tree-map-mutations'
@@ -22,7 +22,7 @@ function readMutations(storage: Storage): TreeMapMutation[] {
         mutation !== null &&
         typeof mutation === 'object' &&
         typeof mutation.treeId === 'string' &&
-        (mutation.action === 'ARCHIVED' || mutation.action === 'RESTORED'),
+        (mutation.action === 'ARCHIVED' || mutation.action === 'RESTORED' || mutation.action === 'REFRESH'),
     )
   } catch {
     return []
@@ -33,7 +33,9 @@ export function queueTreeMapMutation(treeId: string, action: TreeMapMutation['ac
   const storage = getStorage()
   if (!storage || !treeId) return
   try {
-    const mutations = readMutations(storage).filter((mutation) => mutation.treeId !== treeId)
+    const current = readMutations(storage)
+    if (action === 'REFRESH' && current.some((mutation) => mutation.treeId === treeId)) return
+    const mutations = current.filter((mutation) => mutation.treeId !== treeId)
     mutations.push({ treeId, action })
     storage.setItem(STORAGE_KEY, JSON.stringify(mutations))
   } catch {
@@ -59,7 +61,7 @@ export function applyTreeMapMutationsToIds(
 ): void {
   mutations.forEach(({ treeId, action }) => {
     if (action === 'ARCHIVED') archivedIds.add(treeId)
-    else archivedIds.delete(treeId)
+    else if (action === 'RESTORED') archivedIds.delete(treeId)
   })
 }
 

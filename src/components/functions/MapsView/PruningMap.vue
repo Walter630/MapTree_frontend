@@ -1194,7 +1194,9 @@ export default defineComponent({
       clearRegionPipelineCache()
       regionTrees.value = new Map()
       trees.value = filterArchivedMapTrees(trees.value, archivedTreeMapIds)
-      if (selectedTree.value && archivedTreeMapIds.has(selectedTree.value.id)) {
+      const selectedId = selectedTree.value?.id
+      if (selectedId && (archivedTreeMapIds.has(selectedId) ||
+        mutations.some(({ treeId, action }) => treeId === selectedId && action === 'REFRESH'))) {
         selectedTree.value = null
       }
       return mutations
@@ -5133,6 +5135,10 @@ export default defineComponent({
       await nextTick()
       isMapReactivating = false
 
+      if (followUserPosition.value && locationWatchId === null) startWatchingPosition()
+      if (refreshInterval) clearInterval(refreshInterval)
+      refreshInterval = setInterval(() => void refreshMapDataIfStale(), 300000)
+
       if (treeMapMutations.length) {
         hasMapActivatedBefore = true
         if (dailyRouteDate.value) {
@@ -5143,10 +5149,6 @@ export default defineComponent({
         }
         return
       }
-
-      if (followUserPosition.value && locationWatchId === null) startWatchingPosition()
-      if (refreshInterval) clearInterval(refreshInterval)
-      refreshInterval = setInterval(() => void refreshMapDataIfStale(), 300000)
 
       if (!hasMapActivatedBefore) {
         hasMapActivatedBefore = true
