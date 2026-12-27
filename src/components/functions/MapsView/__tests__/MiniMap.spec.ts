@@ -1,6 +1,10 @@
+import { computed, defineComponent } from 'vue'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, expect, it, vi } from 'vitest'
+import { UserRole } from '@/plugins/apiConnect'
+import { useAppStore } from '@/stores/app'
+import { useTreeMarkerPreference } from '@/utils/treeMarkerPreference'
 import MiniMap from '../MiniMap.vue'
 import { speciesMarkerAsset } from '@/utils/speciesDisplay'
 
@@ -108,6 +112,22 @@ it('deduplica registros com o mesmo ID antes de formar grupos no minimapa', asyn
 
 it('usa silhueta vetorial local e redimensiona sem reduzir a área de toque', async () => {
   const restoreLayout = withMapLayout()
+  const appStore = useAppStore()
+  appStore.setUser({
+    id: 'shared-account',
+    name: 'Conta compartilhada',
+    cpf: '',
+    email: 'shared@example.test',
+    phone: '',
+    role: UserRole.USER,
+    isActive: true,
+  })
+  const mainMap = mount(
+    defineComponent({
+      setup: () => useTreeMarkerPreference(computed(() => appStore.user?.id ?? null)),
+      render: () => null,
+    }),
+  )
   const wrapper = render()
   try {
     await flushPromises()
@@ -119,13 +139,17 @@ it('usa silhueta vetorial local e redimensiona sem reduzir a área de toque', as
     expect(markerElement.style.width).toBe('44px')
     expect(treeImage.getAttribute('style')).toContain('#e65100')
 
-    await wrapper.get('[data-testid="tree-marker-size"]').setValue('large')
-    await flushPromises()
-    expect(
-      document.querySelector<HTMLImageElement>('[title="Oiticica"] img')?.style.width,
-    ).toBe('28px')
-    expect(wrapper.get('[data-testid="tree-marker-size"]').element).toHaveProperty('value', 'large')
+    expect(wrapper.find('[data-testid="tree-marker-size"]').exists()).toBe(false)
+    for (const [size, pixels] of [['large', 28], ['small', 16]] as const) {
+      mainMap.vm.setSize(size)
+      await flushPromises()
+      const updated = wrapper.get('[title="Oiticica"]').element as HTMLElement
+      expect(updated.querySelector('img')?.style.width).toBe(`${pixels}px`)
+      expect(updated.style.width).toBe('44px')
+      expect(updated.style.height).toBe('44px')
+    }
   } finally {
+    mainMap.unmount()
     wrapper.unmount()
     restoreLayout()
   }

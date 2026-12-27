@@ -2,7 +2,7 @@
 
 ## Objetivo e escopo
 
-Usar silhuetas SVG locais para identificar espécies nos marcadores individuais do mapa principal (`PruningMap.vue`) e dos minimapas (`MiniMap.vue`). Oferecer três tamanhos visuais compartilhados entre os mapas, com padrão de 22 px e preferência local por conta autenticada. Manter os marcadores temporários de cadastro, localização e edição de coordenadas existentes.
+Usar silhuetas SVG locais para identificar espécies nos marcadores individuais do mapa principal (`PruningMap.vue`) e dos minimapas (`MiniMap.vue`). O seletor de tamanho fica somente no mapa principal. O minimapa compartilha a preferência da mesma conta autenticada, começa em 22 px e acompanha as mudanças para 28 px e 16 px, mantendo a área de toque de 44 × 44 px. Manter os marcadores temporários de cadastro, localização e edição de coordenadas existentes.
 
 Não alterar filtros, permissões, contratos da API, dados persistidos no servidor, agrupamento espacial, classificação de risco ou outras telas além dos controles dos minimapas.
 
@@ -33,7 +33,7 @@ Critério de cobertura: cada espécie ativa do catálogo de produção tem nome 
 
 | Cenário | Resultado esperado | Verificação |
 |---|---|---|
-| Mapa principal e minimapa com conta autenticada | Controles oferecem 16, 22 e 28 px e começam em 22 px | Testes unitários e inspeção visual |
+| Mapa principal e minimapa com conta autenticada | Só o mapa principal oferece 16, 22 e 28 px. O minimapa não tem seletor próprio, começa em 22 px e acompanha 22 → 28 → 16 px mantendo área de toque de 44 × 44 px | Teste unitário da preferência compartilhada; E2E do mapa principal verifica seleção e zoom |
 | Selecionar outro tamanho | Marcadores mudam de tamanho sem alterar centro, zoom, filtro ou seleção | Teste do composable e inspeção do mapa |
 | Recarregar / trocar conta | Preferência da mesma conta restaura; conta diferente recebe seu próprio valor | Testes isolados de armazenamento e sessão |
 | Valor corrompido ou armazenamento bloqueado | Médio é o fallback inicial; seleção continua funcional na sessão | Testes unitários |
@@ -45,7 +45,7 @@ Critério de cobertura: cada espécie ativa do catálogo de produção tem nome 
 
 ## Estado de execução
 
-Especificação registrada antes da implementação. A interface dos dois mapas, a preferência por conta, os marcadores de agrupamento e os SVGs locais foram implementados. A tabela inicial cobre ipê-amarelo (`Handroanthus albus`), oiticica (`Licania rigida`), coqueiro (`Cocos nucifera`), pinheiros (`Pinus elliottii` e `Pinus taeda`) e mangueira (`Mangifera indica`), além de aliases populares seguros; as demais espécies usam o asset genérico.
+Especificação registrada antes da implementação. A interface dos dois mapas e a preferência por conta foram implementadas. O seletor fica somente no mapa principal; o minimapa inicia em 22 px e acompanha 28 px e 16 px pela mesma preferência da conta. A atualização preserva a área de toque de 44 × 44 px, a árvore selecionada, o centro e o zoom. A tabela inicial cobre ipê-amarelo (`Handroanthus albus`), oiticica (`Licania rigida`), coqueiro (`Cocos nucifera`), pinheiros (`Pinus elliottii` e `Pinus taeda`) e mangueira (`Mangifera indica`), além de aliases populares seguros; as demais espécies usam o asset genérico.
 
 Verificações concluídas: `npm run test:unit -- --run` (52 arquivos, 233 testes aprovados), `npm run type-check`, `npm run lint:check` e `npm run build`. O E2E Chromium focado em redimensionar o marcador com a árvore selecionada passou (1 teste). A suíte E2E Chromium completa não passou: 39 aprovados e 45 falhos; os casos falhos abrangem expectativas existentes de texto, seletores, mocks de API e permissões, por isso o resultado completo permanece pendente de triagem. `git diff --check` passou.
 

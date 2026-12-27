@@ -340,7 +340,7 @@ test('identifica a origem nos marcadores e registra uma prévia visual', async (
   const userMarker = page.locator('.tree-icon-marker[aria-label*="identificação tree-2"]')
   await expect(baseMarker).toBeVisible()
   await expect(userMarker).toBeVisible()
-  await expect(baseMarker.locator('.tree-map-origin-badge img')).toHaveAttribute('src', /Logomaptreeverde/i)
+  await expect(baseMarker.locator('.tree-map-origin-badge')).toHaveText('M')
   await expect(userMarker.locator('.tree-map-origin-badge')).toHaveCount(0)
   await expect(baseMarker.locator('.tree-species-glyph > img')).toHaveAttribute(
     'style',
@@ -350,10 +350,7 @@ test('identifica a origem nos marcadores e registra uma prévia visual', async (
   const baseFilter = originFilters.getByRole('button', { name: 'Mostrar somente a Base MapTree' })
   await expect(baseFilter).toBeVisible()
   await expect(baseFilter).toContainText('Base MapTree')
-  await expect(baseFilter.locator('.tree-origin-filter__badge')).toHaveAttribute(
-    'src',
-    /Logomaptreeverde/i,
-  )
+  await expect(baseFilter.locator('.tree-origin-filter__badge')).toHaveText('M')
   await page.screenshot({ path: '/tmp/maptree-origin-preview.png', fullPage: false })
 
   for (let step = 0; step < 5; step++) {
@@ -361,7 +358,7 @@ test('identifica a origem nos marcadores e registra uma prévia visual', async (
   }
   const groupMarker = page.locator('.tree-cluster-icon')
   await expect(groupMarker).toBeVisible()
-  await expect(groupMarker.locator('.tree-map-origin-badge img')).toHaveAttribute('src', /Logomaptreeverde/i)
+  await expect(groupMarker.locator('.tree-map-origin-badge')).toHaveText('M')
   await expect(groupMarker.locator('[aria-label*="inclui Base MapTree"]')).toHaveCount(1)
   await page.screenshot({ path: '/tmp/maptree-origin-cluster-preview.png', fullPage: false })
 })
