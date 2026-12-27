@@ -2270,10 +2270,12 @@ export default defineComponent({
           element.setAttribute('role', 'button')
           const originLabel = t.source === 'MAPTREE' ? ', Base MapTree' : ''
           element.setAttribute('aria-label', `Analisar ${t.name || t.speciesName}, espécie ${t.speciesName}, identificação ${t.id}${originLabel}`)
+          element.setAttribute('aria-keyshortcuts', 'Enter Space')
           element.tabIndex = 0
           element.addEventListener('keydown', (event) => {
-            if (event.key !== ' ') return
+            if (event.key !== 'Enter' && event.key !== ' ') return
             event.preventDefault()
+            event.stopPropagation()
             void openAiDrawer(t)
           })
         })
@@ -7617,7 +7619,7 @@ export default defineComponent({
             </template>
           </v-alert>
 
-          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div class="tw:grid tw:grid-cols-1 tw:gap-3 tw:sm:grid-cols-2">
             <div>
               <label for="location-latitude" class="mb-1 block text-sm font-semibold">Latitude</label>
               <v-text-field
