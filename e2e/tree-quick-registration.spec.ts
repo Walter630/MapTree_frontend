@@ -31,6 +31,8 @@ interface MapFixtureOptions {
   treesUnavailable?: boolean
   failBoundsAfterFirst?: boolean
   loadedTrees?: Array<{ id: string; latitude: number; longitude: number; [field: string]: unknown }>
+  initialProfile?: Record<string, unknown>
+  treeDetails?: Record<string, unknown>
   speciesList?: typeof species[]
   allowOpenStreetMapTiles?: boolean
 }
@@ -64,10 +66,16 @@ async function prepareMap(page: Page, options: MapFixtureOptions = {}) {
       : route.abort()
   })
   let boundsRequestCount = 0
+  let profileRequestCount = 0
+  let currentProfileOverride = options.initialProfile
   await page.route('**/api/**', async (route) => {
     const request = route.request()
     const url = new URL(request.url())
     if (url.pathname === '/api/users/me/profile') {
+      profileRequestCount += 1
+      if (currentProfileOverride) {
+        return route.fulfill({ status: 200, json: currentProfileOverride })
+      }
       const role = options.role === 'ADMIN'
         ? 'ADMIN'
         : new URL(page.url()).pathname.startsWith('/manager/')
@@ -101,6 +109,13 @@ async function prepareMap(page: Page, options: MapFixtureOptions = {}) {
     if (url.pathname === '/api/species' && request.method() === 'GET') {
       return route.fulfill({ status: 200, json: options.speciesList ?? [species] })
     }
+    if (
+      options.treeDetails &&
+      request.method() === 'GET' &&
+      /^\/api\/trees\/[^/]+$/.test(url.pathname)
+    ) {
+      return route.fulfill({ status: 200, json: options.treeDetails })
+    }
     if (url.pathname === '/api/trees/nearby' || url.pathname === '/api/trees/bounds') {
       if (url.pathname === '/api/trees/bounds') {
         boundsRequestCount += 1
@@ -120,6 +135,11 @@ async function prepareMap(page: Page, options: MapFixtureOptions = {}) {
   })
   await page.goto(options.path ?? '/user/mapUser')
   await expect(page.getByTestId('map-area-banner')).toBeVisible()
+  return {
+    setProfile: (profile: Record<string, unknown>) => { currentProfileOverride = profile },
+    getBoundsRequestCount: () => boundsRequestCount,
+    getProfileRequestCount: () => profileRequestCount,
+  }
 }
 
 async function activateQuickRegistration(page: Page, selectSpecies = true) {
@@ -219,6 +239,246 @@ async function expectMapLayoutAtViewport(
   expect(horizontalGap < 96 || verticalGap < 96).toBe(true)
   await expect(page.getByTestId('tree-registration-bar')).not.toHaveClass(/bottom-sheet/)
 }
+
+test('funcionário com vínculo ativo cadastra somente dentro do município da empresa', async ({ page }) => {
+  const treeRequests: Array<{ payload: Record<string, unknown>; idempotencyKey: string }> = []
+  const fixture = await prepareMap(page)
+  await page.route('**/api/trees', async (route) => {
+    if (route.request().method() !== 'POST') return route.fallback()
+    treeRequests.push({
+      payload: route.request().postDataJSON() as Record<string, unknown>,
+      idempotencyKey: route.request().headers()['idempotency-key'] || '',
+    })
+    return route.fulfill({
+      status: 201,
+      json: { id: 'employee-tree-1', createdById: userId, source: 'USER', soilStatus: 'PENDING' },
+    })
+  })
+
+  await clickMap(page)
+  await chooseSpecies(page)
+  await page.getByTestId('quick-tree-save').click()
+  await expect(page.locator('.map-registration-live-region')).toHaveText('Árvore cadastrada')
+  await expect(page.getByRole('button', { name: /identificação employee-tree-1/i })).toBeVisible()
+  expect(treeRequests).toHaveLength(1)
+  expect(treeRequests[0]?.idempotencyKey).not.toBe('')
+  expect(treeRequests[0]?.payload).toMatchObject({ idSpecies: speciesId, status: 'NORMAL', vigor: 'GOOD' })
+  expect(treeRequests[0]?.payload).not.toHaveProperty('sharedMunicipalityCode')
+  expect(fixture.getProfileRequestCount()).toBeGreaterThan(0)
+})
+
+test('gestor sem vínculo vê a Base MapTree somente para leitura e não abre o tutorial', async ({ page }) => {
+  await prepareMap(page, {
+    role: 'MANAGER',
+    path: '/manager/map',
+    showTutorial: true,
+    initialProfile: {
+      id: userId,
+      name: 'Gestor sem vínculo',
+      email: 'manager@example.test',
+      role: 'MANAGER',
+      isActive: true,
+      organizationId: null,
+      organization: null,
+    },
+  })
+
+  await expect(page.getByTestId('map-readonly-title')).toHaveText('Base MapTree · Somente leitura')
+  await expect(page.getByTestId('map-tap-instruction')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Como cadastrar' })).toHaveCount(0)
+  await expect(page.getByTestId('quick-tree-tutorial')).toHaveCount(0)
+  await clickMap(page)
+  await expect(page.getByTestId('tree-registration-bar')).toHaveCount(0)
+})
+
+test('gestor de empresa inativa também recebe somente leitura', async ({ page }) => {
+  await prepareMap(page, {
+    role: 'MANAGER',
+    path: '/manager/map',
+    showTutorial: true,
+    initialProfile: {
+      id: userId,
+      name: 'Gestor de empresa inativa',
+      email: 'manager@example.test',
+      role: 'MANAGER',
+      isActive: true,
+      organizationId,
+      organization: { id: organizationId, name: 'Equipe de campo', isActive: false },
+    },
+  })
+
+  await expect(page.getByTestId('map-readonly-title')).toBeVisible()
+  await expect(page.getByTestId('quick-tree-tutorial')).toHaveCount(0)
+  await expect(page.getByTestId('map-tap-instruction')).toHaveCount(0)
+})
+
+test('recusa de gravação revalida o vínculo e encerra o rascunho sem recarregar', async ({ page }) => {
+  const fixture = await prepareMap(page, {
+    role: 'MANAGER',
+    path: '/manager/map',
+  })
+  let createAttempts = 0
+  await page.route('**/api/trees', async (route) => {
+    if (route.request().method() !== 'POST') return route.fallback()
+    createAttempts += 1
+    return route.fulfill({ status: 404, json: { message: 'organization link inactive' } })
+  })
+
+  await clickMap(page)
+  await chooseSpecies(page)
+  const urlBeforeSave = page.url()
+  fixture.setProfile({
+    id: userId,
+    name: 'Gestor sem vínculo',
+    email: 'manager@example.test',
+    role: 'MANAGER',
+    isActive: true,
+    organizationId: null,
+    organization: null,
+  })
+  await page.getByTestId('quick-tree-save').click()
+
+  await expect(page.getByTestId('map-readonly-title')).toBeVisible()
+  await expect(page.getByTestId('tree-registration-bar')).toHaveCount(0)
+  expect(createAttempts).toBe(1)
+  expect(fixture.getProfileRequestCount()).toBeGreaterThan(1)
+  expect(page.url()).toBe(urlBeforeSave)
+  expect(await page.evaluate(() => localStorage.getItem('accessToken'))).toBe('playwright-test-token')
+})
+
+test('gestor perde o vínculo na mesma sessão, relê a árvore acessível e não recarrega o mapa', async ({ page }) => {
+  const baseTree = {
+    id: 'base-tree',
+    createdById: 'admin-owner',
+    source: 'MAPTREE',
+    municipalityCode: '2304400',
+    verificationStatus: 'PENDING',
+    canConfirmMunicipality: false,
+    latitude: -5.18,
+    longitude: -38.12,
+    status: 'NORMAL',
+    species: { commonName: 'Ipê', scientificName: 'Handroanthus' },
+  }
+  const fixture = await prepareMap(page, {
+    role: 'MANAGER',
+    path: '/manager/map',
+    loadedTrees: [baseTree],
+    treeDetails: baseTree,
+  })
+  const marker = page.getByRole('button', { name: /identificação base-tree/i })
+  await expect(marker).toBeVisible()
+  await marker.click()
+  await expect(page.locator('.ai-drawer')).toBeVisible()
+  const boundsBeforeUnlink = fixture.getBoundsRequestCount()
+  const urlBeforeUnlink = page.url()
+
+  fixture.setProfile({
+    id: userId,
+    name: 'Gestor sem vínculo',
+    email: 'manager@example.test',
+    role: 'MANAGER',
+    isActive: true,
+    organizationId: null,
+    organization: null,
+  })
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+
+  await expect(page.getByTestId('map-readonly-title')).toBeVisible()
+  await expect(page.getByTestId('map-tap-instruction')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Como cadastrar' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /identificação base-tree/i })).toBeVisible()
+  await expect(page.locator('.ai-drawer')).toBeVisible()
+  expect(fixture.getProfileRequestCount()).toBeGreaterThan(1)
+  expect(fixture.getBoundsRequestCount()).toBeGreaterThan(boundsBeforeUnlink)
+  expect(page.url()).toBe(urlBeforeUnlink)
+})
+
+test('perda de vínculo encerra a prática do tutorial no retorno à aba', async ({ page }) => {
+  const fixture = await prepareMap(page, {
+    role: 'MANAGER',
+    path: '/manager/map',
+    showTutorial: true,
+  })
+  await expect(page.getByTestId('quick-tree-tutorial')).toBeVisible()
+  fixture.setProfile({
+    id: userId,
+    name: 'Gestor sem vínculo',
+    email: 'manager@example.test',
+    role: 'MANAGER',
+    isActive: true,
+    organizationId: null,
+    organization: null,
+  })
+
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+
+  await expect(page.getByTestId('map-readonly-title')).toBeVisible()
+  await expect(page.getByTestId('quick-tree-tutorial')).toHaveCount(0)
+  await expect(page.getByTestId('tree-registration-bar')).toHaveCount(0)
+  await expect(page.getByTestId('map-tap-instruction')).toHaveCount(0)
+})
+
+test('repete uma vez a consulta de árvores quando os limites mudam durante a resposta', async ({ page }) => {
+  const baseTree = {
+    id: 'base-tree',
+    createdById: 'admin-owner',
+    source: 'MAPTREE',
+    latitude: -5.18,
+    longitude: -38.12,
+    status: 'NORMAL',
+    species: { commonName: 'Ipê', scientificName: 'Handroanthus' },
+  }
+  const fixture = await prepareMap(page, {
+    role: 'MANAGER',
+    path: '/manager/map',
+    loadedTrees: [baseTree],
+  })
+  let releaseBounds!: () => void
+  let signalHeldRequest!: () => void
+  const heldBounds = new Promise<void>((resolve) => { releaseBounds = resolve })
+  const heldRequestStarted = new Promise<void>((resolve) => { signalHeldRequest = resolve })
+  let holdNextBoundsRequest = false
+  let revalidationBoundsRequests = 0
+  let lastRevalidationBoundsRequestAt = Date.now()
+  await page.route('**/api/trees/bounds', async (route) => {
+    revalidationBoundsRequests += 1
+    lastRevalidationBoundsRequestAt = Date.now()
+    if (!holdNextBoundsRequest) return route.fallback()
+    holdNextBoundsRequest = false
+    signalHeldRequest()
+    await heldBounds
+    return route.fulfill({ status: 200, json: [baseTree] })
+  })
+
+  fixture.setProfile({
+    id: userId,
+    name: 'Gestor sem vínculo',
+    email: 'manager@example.test',
+    role: 'MANAGER',
+    isActive: true,
+    organizationId: null,
+    organization: null,
+  })
+  holdNextBoundsRequest = true
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  await heldRequestStarted
+  const map = page.locator('#pruning-map-container')
+  const mapBox = (await map.boundingBox()) ?? { x: 0, y: 0, width: 0, height: 0 }
+  expect(mapBox.width).toBeGreaterThan(0)
+  expect(mapBox.height).toBeGreaterThan(0)
+  await page.mouse.move(mapBox.x + mapBox.width - 90, mapBox.y + mapBox.height - 110)
+  await page.mouse.down()
+  await page.mouse.move(mapBox.x + mapBox.width - 240, mapBox.y + mapBox.height - 110, { steps: 5 })
+  await page.mouse.up()
+  releaseBounds()
+
+  await expect(page.getByTestId('map-readonly-title')).toBeVisible()
+  await expect.poll(() => revalidationBoundsRequests).toBe(2)
+  await expect.poll(() => Date.now() - lastRevalidationBoundsRequestAt, {
+    intervals: [100, 250, 500],
+  }).toBeGreaterThan(400)
+  expect(revalidationBoundsRequests).toBe(2)
+})
 
 test('estados de carregamento do limite e catálogo vazio ficam claros', async ({ page }) => {
   let releaseBoundary!: () => void

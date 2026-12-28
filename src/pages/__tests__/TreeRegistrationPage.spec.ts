@@ -411,7 +411,7 @@ describe('TreeRegistrationPage', () => {
   })
 
   it('preserva os dados do diálogo e informa falha da API', async () => {
-    post.mockRejectedValueOnce(new Error('Falha de rede'))
+    post.mockRejectedValueOnce(Object.assign(new Error('Falha de rede'), { request: {} }))
     const { wrapper } = mountPage('ADMIN')
     await flushPromises()
     await createSpecies(wrapper)

@@ -25,7 +25,7 @@ import 'leaflet/dist/leaflet.css'
 import 'leaflet.markercluster'
 import 'leaflet.markercluster/dist/MarkerCluster.css'
 import 'leaflet.markercluster/dist/MarkerCluster.Default.css'
-import { apiConnect, type Measurement, type TreeMapOriginFilter, type TreeWithAi } from '@/plugins/apiConnect'
+import { apiConnect, type Measurement, type TreeMapOriginFilter, type TreeWithAi, type User } from '@/plugins/apiConnect'
 import TreeFieldMeasurement from '@/components/functions/TreeFieldMeasurement.vue'
 import TreeRegistrationCard, { type TreeRegistrationDraft } from '@/components/functions/MapsView/TreeRegistrationCard.vue'
 import type { AdminMunicipalitySelection } from '@/components/shared/AdminMunicipalityPicker.vue'
@@ -402,12 +402,30 @@ export default defineComponent({
     const isManagerProfile = computed(
       () => String(appStore.user?.role || '').toUpperCase() === 'MANAGER',
     )
-    const hasActiveManagerOrganization = computed(() =>
-      appStore.user?.role === 'MANAGER' &&
-      Boolean(appStore.user.organization?.id && appStore.user.organization.isActive !== false),
-    )
+    const hasActiveManagerOrganization = computed(() => {
+      const user = appStore.user
+      return Boolean(
+        user &&
+          String(user.role || '').toUpperCase() === 'MANAGER' &&
+          user.isActive !== false &&
+          user.organization?.id &&
+          user.organization?.isActive !== false,
+      )
+    })
+    const hasActiveOrganizationMembership = computed(() => {
+      const user = appStore.user
+      const role = String(user?.role || '').toUpperCase()
+      return Boolean(
+        user &&
+          user.isActive !== false &&
+          ['USER', 'MANAGER'].includes(role) &&
+          user.organization?.id &&
+          user.organization?.isActive !== false,
+      )
+    })
     const canCreateTreeInOrganization = computed(() =>
-      appStore.user?.role === 'ADMIN' || hasActiveManagerOrganization.value,
+      String(appStore.user?.role || '').toUpperCase() === 'ADMIN' ||
+        hasActiveOrganizationMembership.value,
     )
     const canImportTreeCsv = computed(() =>
       appStore.user?.role === 'ADMIN' ||
@@ -453,6 +471,11 @@ export default defineComponent({
     let isMapReactivating = false
     let hasMapActivatedBefore = false
     let mapActivationId = 0
+    let profileRefreshPromise: Promise<boolean> | null = null
+    let profileRefreshActivationId = -1
+    let membershipRefreshPromise: Promise<void> | null = null
+    let membershipRefreshInProgress = false
+    let membershipDataRefreshPending = false
     let lastMapDataRefreshAt = 0
     let municipalityBoundaryRequestId = 0
     let quickTreeSpeciesRequestId = 0
@@ -586,6 +609,7 @@ export default defineComponent({
     const treeIdentityEditOpen = ref(false)
     const treeIdentityEditingTreeId = ref<string | null>(null)
     const treeIdentityName = ref('')
+    const selectedTreeAfterMembershipChange = ref<{ tree: TreeOnMap; drawerOpen: boolean } | null>(null)
     const treeIdentitySpeciesId = ref('')
     const treeIdentityUpdatedAt = ref('')
     const treeIdentitySpeciesOptions = ref<TreeSpeciesOption[]>([])
@@ -727,6 +751,9 @@ export default defineComponent({
     )
     const quickTreeRequiresMunicipalityBoundary = computed(() => !quickTreeTutorialPractice.value)
     const quickTreeCanConfigureMunicipality = computed(() => hasActiveManagerOrganization.value)
+    const quickTreeReadOnly = computed(
+      () => isManagerProfile.value && !hasActiveManagerOrganization.value,
+    )
     const quickTreeSpecies = ref<QuickTreeSpecies[]>([])
     const quickTreeSpeciesId = ref('')
     const quickTreeSpeciesLoaded = ref(false)
@@ -1512,7 +1539,21 @@ export default defineComponent({
     }
 
     const refreshVisibleDailyRoute = () => {
-      if (dailyRouteDate.value && document.visibilityState === 'visible') void loadDailyRoute()
+      if (document.visibilityState !== 'visible' || !isMapActive) return
+      void (async () => {
+        const membershipChanged = await refreshCurrentUserProfile()
+        if (membershipChanged) await refreshMapAfterMembershipChange()
+        else if (dailyRouteDate.value) await loadDailyRoute()
+        else await refreshMapDataIfStale()
+        if (
+          isMapActive &&
+          canCreateTreeInOrganization.value &&
+          quickTreeRequiresMunicipalityBoundary.value &&
+          !quickTreeMunicipalityGeometry.value
+        ) {
+          void loadQuickTreeMunicipalityBoundary()
+        }
+      })()
     }
 
     const openExternalNavigation = (stop: DailyRouteStopSnapshot | null) => {
@@ -3073,6 +3114,7 @@ export default defineComponent({
       }
       quickTreeTutorialSnapshot.value = {
         registrationMode: treeRegistrationMode.value,
+      if (!canCreateTreeInOrganization.value) return
         minimized: treeRegistrationMinimized.value,
         action: treeRegistrationAction.value,
         flowState: quickTreeFlowState.value,
@@ -3108,7 +3150,7 @@ export default defineComponent({
     }
 
     const checkQuickTreeTutorial = () => {
-      if (!map) return
+      if (!map || !canCreateTreeInOrganization.value) return
       const key = quickTreeTutorialStorageKey()
       if (!key || quickTreeTutorialCheckedKey.value === key) return
       quickTreeTutorialCheckedKey.value = key
@@ -3153,9 +3195,210 @@ export default defineComponent({
       quickTreeBoundaryNeedsManager.value = false
       if (quickTreeIsAdmin.value) {
         if (quickTreeMunicipalityGeometry.value) {
+    const profileOrganizationId = (user: User | null | undefined) =>
+      user?.organization?.id || user?.organizationId || ''
+
+    const applyCurrentUserProfile = (profile: User) => {
+      if (!profile.id) return false
+      const previousUser = appStore.user
+      const previousOrganizationId = profileOrganizationId(previousUser)
+      const nextOrganizationId = profileOrganizationId(profile)
+      const membershipChanged = Boolean(
+        previousUser &&
+          (previousUser.id !== profile.id ||
+            previousUser.role !== profile.role ||
+            previousOrganizationId !== nextOrganizationId ||
+            previousUser.organization?.id !== profile.organization?.id ||
+            previousUser.organization?.isActive !== profile.organization?.isActive ||
+            previousUser.isActive !== profile.isActive),
+      )
+
+      appStore.setUser(profile)
+      quickTreeTutorialUserId.value = profile.id
+      quickTreeOrganizationId.value = nextOrganizationId
+      quickTreeOrganizationName.value = profile.organization?.name?.trim() || ''
+
+      if (!membershipChanged) return false
+      membershipDataRefreshPending = true
+
+      selectedTreeAfterMembershipChange.value = selectedTree.value
+        ? { tree: selectedTree.value, drawerOpen: aiDrawerOpen.value }
+        : null
+      treeDetailsRequest += 1
+      closeAiDrawer()
+      selectedTree.value = null
+      if (quickTreeTutorialOpen.value) restoreQuickTreeTutorialPractice(false)
+      quickTreeTutorialCheckedKey.value = ''
+      quickTreeBoundaryLoading.value = false
+      quickTreeBoundaryError.value = ''
+      quickTreeBoundaryNeedsManager.value = false
+      quickTreeMunicipalityGeometry.value = null
+      quickTreeMunicipalityName.value = ''
+      quickTreeMunicipalityCode.value = ''
+      quickTreeMunicipalityUf.value = ''
+      quickTreeBoundaryRejected.value = false
+      municipalityBoundaryRequestId += 1
+      quickTreeSpeciesRequestId += 1
+      quickSpeciesLoading.value = false
+      boundsRequestId += 1
+      boundsRequestController?.abort()
+      boundsRequestController = null
+      if (tileLoadTimeout) clearTimeout(tileLoadTimeout)
+      tileLoadTimeout = null
+      clearTreeLoadCache()
+      regionTrees.value = new Map()
+      selectedRegion.value = null
+      trees.value = []
+      totalTreesInArea.value = 0
+      hasMoreTrees.value = false
+      partialBoundsView.value = false
+      treeDataError.value = ''
+      treeClusterGroup?.clearLayers()
+      treeMarkerCache.clear()
+      renderTreeDensity()
+      if (treeOriginFilter.value === 'MINE') treeOriginFilter.value = 'ALL'
+      loadMapPreferences()
+
+      if (quickTreeAttemptKey.value && !quickTreeSaving.value) {
+        clearTreeCreateAttemptKey(quickTreeAttemptKey.value)
+        quickTreeAttemptKey.value = ''
+      }
+      if (!quickTreeSaving.value) {
+        quickTreePendingPayload.value = null
+        quickTreePendingMeasurement.value = null
+      }
+      clearTreeRegistrationPoint()
+      treeRegistrationMode.value = false
+      treeRegistrationMinimized.value = false
+      treeRegistrationAction.value = 'quick'
+      quickTreeFlowState.value = quickTreeSaving.value ? 'saving' : 'selection'
+      quickTreeSaveError.value = ''
+      quickTreeDefinitiveSaveError.value = ''
+      quickTreeSuccessMessage.value = ''
+      quickTreeSpeciesPrompt.value = false
+      quickTreeSpeciesId.value = ''
+      quickTreeLastSpeciesId.value = ''
+      quickTreeSessionCount.value = 0
+      pendingMapMeasurement.value = null
+      nestObservationDialog.value = false
+      completeTreeDraft.value = {
+        speciesId: '',
+        status: 'NORMAL',
+        latitude: '',
+        longitude: '',
+        height: '',
+        canopyWidth: '',
+        age: '',
+        vigor: 'GOOD',
+      }
+      map?.doubleClickZoom.enable()
+      closeTreeIdentityEditor()
+      if (locationEditTree.value) finishTreeLocationEdit(true)
+      clearTreeMapDraftContext()
+      return true
+    }
+
+    const refreshCurrentUserProfile = async () => {
+      if (!isMapActive || isDestroyed) return false
+      if (profileRefreshPromise && profileRefreshActivationId === mapActivationId) {
+        return profileRefreshPromise
+      }
+
+      const activationId = mapActivationId
+      profileRefreshActivationId = activationId
+      const request = apiConnect
+        .get<User>('/users/me/profile')
+        .then(({ data }) => {
+          if (isDestroyed || !isMapActive || activationId !== mapActivationId || !data) return false
+          return applyCurrentUserProfile(data)
+        })
+        .catch(() => false)
+      profileRefreshPromise = request
+      try {
+        return await request
+      } finally {
+        if (profileRefreshPromise === request) {
+          profileRefreshPromise = null
+          profileRefreshActivationId = -1
+        }
+      }
+    }
+
+    const refreshMapAfterMembershipChange = async () => {
+      if (membershipRefreshPromise) return membershipRefreshPromise
+      const activationId = mapActivationId
+      membershipRefreshInProgress = true
+      const refresh = (async () => {
+        try {
+          if (!isMapActive || isDestroyed || !map) return
+          let refreshed = await fetchTreesInBounds(true, true)
+          if (!refreshed && isMapActive && !isDestroyed && activationId === mapActivationId) {
+            refreshed = await fetchTreesInBounds(true, true)
+          }
+          if (!refreshed || !isMapActive || isDestroyed || activationId !== mapActivationId) return
+          membershipDataRefreshPending = false
+
+          renderTrees()
+          renderTreeDensity()
+          lastMapDataRefreshAt = Date.now()
+
+          const selected = selectedTreeAfterMembershipChange.value
+          selectedTreeAfterMembershipChange.value = null
+          if (selected && isMapActive && activationId === mapActivationId) {
+            try {
+              const { data } = await apiConnect.get<TreeApiRecord>(
+                `/trees/${encodeURIComponent(selected.tree.id)}`,
+              )
+              if (!isMapActive || isDestroyed || activationId !== mapActivationId) return
+              const refreshedTree = parseTreeData(data)
+              if (refreshedTree) {
+                updateTreeCaches(refreshedTree)
+                selectedTree.value = refreshedTree
+                renderTrees()
+                if (selected.drawerOpen) await openAiDrawer(refreshedTree, undefined, data)
+              }
+            } catch {
+              if (isMapActive && !isDestroyed && activationId === mapActivationId) {
+                closeAiDrawer()
+                selectedTree.value = null
+              }
+            }
+          }
+
+          if (
+            canCreateTreeInOrganization.value &&
+            quickTreeRequiresMunicipalityBoundary.value &&
+            !quickTreeMunicipalityGeometry.value
+          ) {
+            void loadQuickTreeMunicipalityBoundary()
+          }
+        } finally {
+          membershipRefreshInProgress = false
+        }
+      })()
+      membershipRefreshPromise = refresh
+      try {
+        await refresh
+      } finally {
+        if (membershipRefreshPromise === refresh) membershipRefreshPromise = null
+      }
+    }
+
+    const revalidateProfileAfterWriteRefusal = async (error: unknown) => {
+      const status = isAxiosError(error) ? error.response?.status : undefined
+      if (status !== 401 && status !== 403 && status !== 404) return false
+      const membershipChanged = await refreshCurrentUserProfile()
+        if (membershipChanged || membershipDataRefreshPending) await refreshMapAfterMembershipChange()
+      return membershipChanged
+    }
+
           drawQuickTreeMunicipalityLayer(quickTreeMunicipalityGeometry.value, fitBounds)
         }
         return
+      const membershipChanged = await refreshCurrentUserProfile()
+      if (isDestroyed || !isMapActive || activationId !== mapActivationId) return
+      if (membershipChanged) await refreshMapAfterMembershipChange()
+      if (isDestroyed || !isMapActive || activationId !== mapActivationId) return
       }
       if (quickTreeRequiresMunicipalityBoundary.value && quickTreeMunicipalityGeometry.value) {
         drawQuickTreeMunicipalityLayer(quickTreeMunicipalityGeometry.value, fitBounds)
@@ -3166,16 +3409,7 @@ export default defineComponent({
       const requestId = ++municipalityBoundaryRequestId
       quickTreeBoundaryLoading.value = true
       try {
-        const { data: profile } = await apiConnect.get<{
-          id?: string
-          organizationId?: string | null
-          organization?: { id?: string | null; name?: string | null }
-        }>('/users/me/profile')
-        if (isDestroyed || !isMapActive || activationId !== mapActivationId || requestId !== municipalityBoundaryRequestId) return
-        const organizationId = profile.organization?.id ?? profile.organizationId
-        quickTreeTutorialUserId.value = profile.id || appStore.user?.id || ''
-        quickTreeOrganizationId.value = organizationId || appStore.user?.organizationId || ''
-        quickTreeOrganizationName.value = profile.organization?.name?.trim() || ''
+        const organizationId = profileOrganizationId(appStore.user)
 
         if (quickTreeIsAdmin.value) return
         if (!quickTreeRequiresMunicipalityBoundary.value) return
@@ -3497,6 +3731,7 @@ export default defineComponent({
         isAdmin: quickTreeIsAdmin.value,
         requiresMunicipalityBoundary: quickTreeRequiresMunicipalityBoundary.value,
         boundaryLoading: quickTreeBoundaryLoading.value,
+      if (!canCreateTreeInOrganization.value && !quickTreeTutorialPractice.value) return
         boundaryError: quickTreeBoundaryError.value,
         hasMunicipalityGeometry: Boolean(quickTreeMunicipalityGeometry.value),
       })) return
@@ -3566,6 +3801,7 @@ export default defineComponent({
 
     const checkPendingMapMeasurement = async () => {
       const pending = pendingMapMeasurement.value
+        await revalidateProfileAfterWriteRefusal(error)
       if (!pending || pending.state === 'checking' || pending.state === 'saving') return
       pending.state = 'checking'
       pending.message = 'Conferindo o histórico da árvore…'
@@ -3755,6 +3991,20 @@ export default defineComponent({
           ? response.data.message.join(' ')
           : response?.data?.message || ''
         const boundaryRejected = Boolean(
+        const membershipChanged = await revalidateProfileAfterWriteRefusal(error)
+        if (membershipChanged) {
+          if (quickTreeAttemptKey.value) clearTreeCreateAttemptKey(quickTreeAttemptKey.value)
+          quickTreeAttemptKey.value = ''
+          quickTreePendingPayload.value = null
+          quickTreePendingMeasurement.value = null
+          quickTreeFlowState.value = 'selection'
+          quickTreeSaveError.value = ''
+          quickTreeDefinitiveSaveError.value = ''
+          treeRegistrationMode.value = false
+          clearTreeRegistrationPoint()
+          notify('Seu vínculo mudou. O rascunho foi encerrado; confira o perfil antes de cadastrar.', 'warning')
+          return
+        }
           response?.status === 400 &&
             /(ponto|árvore|localiza|coordenad).*(município|limite)|(município|limite).*(ponto|árvore|localiza|coordenad)/i.test(
               responseMessage,
@@ -4037,6 +4287,8 @@ export default defineComponent({
       } finally {
         treeIdentitySaving.value = false
       }
+        const membershipChanged = await revalidateProfileAfterWriteRefusal(error)
+        if (membershipChanged) return
     }
 
     const canEditTreeLocation = (tree: TreeOnMap) => {
@@ -4098,7 +4350,8 @@ export default defineComponent({
           notify('Confirmação enviada. Não foi possível reler o estado; use Atualizar estado para consultar novamente.', 'warning')
         }
       } catch (error) {
-        await refreshMunicipalityTreeState(tree)
+        const membershipChanged = await revalidateProfileAfterWriteRefusal(error)
+        if (!membershipChanged) await refreshMunicipalityTreeState(tree)
         notify(getApiErrorMessage(error, 'Não foi possível confirmar esta árvore.'), 'error')
       } finally {
         confirmingMunicipalityTreeId.value = null
@@ -4326,6 +4579,8 @@ export default defineComponent({
         } else {
           locationEditError.value = getApiErrorMessage(
             error,
+        const membershipChanged = await revalidateProfileAfterWriteRefusal(error)
+        if (membershipChanged) return
             error instanceof Error ? error.message : 'Não foi possível salvar a localização. Seus dados continuam no rascunho.',
           )
         }
@@ -4546,7 +4801,11 @@ export default defineComponent({
       maintenanceSchedule: details.maintenanceSchedule || [],
     })
 
-    const openAiDrawer = async (t: TreeOnMap, savedMeasurement?: Measurement) => {
+    const openAiDrawer = async (
+      t: TreeOnMap,
+      savedMeasurement?: Measurement,
+      freshDetails?: TreeApiRecord,
+    ) => {
       if (selectedMapPlace.value) clearSelectedMapPlace()
       if (treeIdentityEditingTreeId.value && treeIdentityEditingTreeId.value !== t.id) {
         closeTreeIdentityEditor()
@@ -4565,7 +4824,7 @@ export default defineComponent({
 
       try {
         // LAZY LOAD: Busca detalhes completos apenas ao abrir a gaveta
-        const res = await apiConnect.get<TreeApiRecord>(`/trees/${t.id}`)
+        const data = freshDetails || (await apiConnect.get<TreeApiRecord>(`/trees/${t.id}`)).data || {}
         if (!isCurrent()) return
         const data: Partial<TreeApiRecord> = res.data || {}
         const updatedTree = parseTreeData({
@@ -4726,6 +4985,11 @@ export default defineComponent({
       }
     }
 
+        const membershipChanged = await revalidateProfileAfterWriteRefusal(error)
+        if (membershipChanged) {
+          notify('Seu vínculo mudou. A vistoria foi encerrada; confira o perfil antes de tentar novamente.', 'warning')
+          return
+        }
     /* ---------- Watcher Reativo para Render ---------- */
     let renderTimeout: ReturnType<typeof setTimeout> | null = null
     watch(filteredTrees, () => {
@@ -5036,6 +5300,7 @@ export default defineComponent({
         tileLoadTimeout = setTimeout(() => {
           // Aborta se o componente já foi desmontado (evita vnode null)
           if (isDestroyed || !isMapActive || !map || isMapReactivating) return
+        if (membershipRefreshInProgress) return
 
           const zoom = mapZoom.value
           const currentBounds = mapBounds.value
@@ -5130,6 +5395,8 @@ export default defineComponent({
         }
       }
       await nextTick()
+      const membershipChanged = await refreshCurrentUserProfile()
+      if (!map || isDestroyed || !isMapActive) return
       isMapReactivating = true
       map.invalidateSize({ pan: false })
       mapBounds.value = map.getBounds()
@@ -5158,6 +5425,25 @@ export default defineComponent({
       }
 
       const savedTreeId = currentRoute.query.treeMapSavedTreeId
+      if (membershipChanged || membershipDataRefreshPending) {
+        hasMapActivatedBefore = true
+        await refreshMapAfterMembershipChange()
+        if (dailyRouteDate.value) {
+          await loadDailyRoute()
+          lastMapDataRefreshAt = Date.now()
+        }
+        if (
+          canCreateTreeInOrganization.value &&
+          quickTreeRequiresMunicipalityBoundary.value &&
+          !quickTreeMunicipalityGeometry.value
+        ) {
+          await loadQuickTreeMunicipalityBoundary()
+        } else {
+          checkQuickTreeTutorial()
+        }
+        return
+      }
+
       if (typeof savedTreeId === 'string' && savedTreeId) {
         clearTreeRegistrationPoint()
         treeRegistrationMode.value = false
@@ -5394,6 +5680,7 @@ export default defineComponent({
       quickTreeBoundaryReady,
       quickTreeCanSave,
       toggleTreeRegistrationMode,
+      quickTreeReadOnly,
       saveQuickTree,
       retryQuickTree,
       startAnotherQuickTree,
@@ -6011,10 +6298,13 @@ export default defineComponent({
       elevation="4"
       data-testid="map-area-banner"
       role="region"
-      aria-label="Área autorizada para cadastro"
+      :aria-label="quickTreeReadOnly ? 'Base MapTree, somente leitura' : 'Área autorizada para cadastro'"
     >
       <div class="map-area-banner__copy">
-        <strong>
+        <strong v-if="quickTreeReadOnly" data-testid="map-readonly-title">
+          Base MapTree · Somente leitura
+        </strong>
+        <strong v-else>
           {{ quickTreeIsAdmin ? 'Base MapTree' : quickTreeOrganizationName || 'Empresa vinculada' }}
           <span aria-hidden="true">·</span>
           {{ quickTreeIsAdmin ? quickTreeMunicipalityName || 'Selecione o município IBGE no cadastro' : quickTreeMunicipalityName || (quickTreeBoundaryLoading ? 'Carregando município…' : 'Município não configurado') }}
@@ -6030,6 +6320,13 @@ export default defineComponent({
           v-if="quickTreeBoundaryNeedsManager && !quickTreeCanConfigureMunicipality"
           class="map-area-banner__pending"
           data-testid="map-manager-guidance"
+          v-if="quickTreeReadOnly"
+          class="map-area-banner__ready"
+          role="status"
+          data-testid="map-area-status"
+        >Você pode consultar e abrir as árvores compartilhadas.</span>
+        <span
+          v-else
         >Peça ao gestor para configurar o município oficial.</span>
         <span
           v-else-if="quickTreeBoundaryNeedsManager && quickTreeCanConfigureMunicipality"
@@ -6044,7 +6341,7 @@ export default defineComponent({
           Clique no local aproximado para abrir o cadastro, selecione UF e município IBGE no painel e confira o ponto antes de salvar.
         </span>
         <span
-          v-else-if="quickTreeBoundaryReady"
+          v-else-if="canCreateTreeInOrganization && quickTreeBoundaryReady"
           class="map-area-banner__tap-instruction"
           tabindex="-1"
           data-testid="map-tap-instruction"
@@ -6075,6 +6372,7 @@ export default defineComponent({
         </v-btn>
       </div>
       <v-btn
+          v-if="canCreateTreeInOrganization"
         v-if="quickTreeBoundaryNeedsManager && quickTreeCanConfigureMunicipality"
         class="map-area-banner__configure"
         size="small"
