@@ -11,6 +11,7 @@ import {
   onDeactivated,
   onMounted,
   onUnmounted,
+  inject,
   ref,
   shallowRef,
   computed,
@@ -19,6 +20,11 @@ import {
 } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAppStore } from '@/stores/app'
+import {
+  mapProfileRestoreKey,
+  mapTreeSelectionRestoreKey,
+  type MapTreeSelectionRestoreIntent,
+} from '@/components/routing/mapTreeSelectionRestore'
 import * as L from 'leaflet'
 import { HeatLayer } from 'leaflet.heat'
 import 'leaflet/dist/leaflet.css'
@@ -393,6 +399,11 @@ export default defineComponent({
   setup() {
     const currentRoute = useRoute()
     const appStore = useAppStore()
+    const selectionRestoreController = inject(mapTreeSelectionRestoreKey, null)
+    let localSelectionRestoreIntent: MapTreeSelectionRestoreIntent | null = null
+    let localSelectionRestoreId = 0
+    const selectionRestoreError = ref('')
+    let preserveSelectionRestoreOnDrawerClose = false
     const treeMarkerPreference = useTreeMarkerPreference(
       computed(() => appStore.user?.id ?? null),
     )
@@ -604,7 +615,6 @@ export default defineComponent({
     const snackbarText = ref('')
     const snackbarColor = ref('success')
     const selectedTree = ref<TreeOnMap | null>(null)
-    const selectedTreeAfterMembershipChange = ref<{ tree: TreeOnMap; drawerOpen: boolean } | null>(null)
     const confirmingMunicipalityTreeId = ref<string | null>(null)
     const municipalityReviewRefreshPendingTreeId = ref<string | null>(null)
     const treeIdentityEditOpen = ref(false)
@@ -1291,6 +1301,7 @@ export default defineComponent({
 
         // Respostas iniciadas antes de fechar não podem repovoar o card oculto.
         treeDetailsRequest += 1
+        if (!preserveSelectionRestoreOnDrawerClose) cancelMapTreeSelectionRestore()
       },
       { flush: 'sync' },
     )
@@ -1545,6 +1556,7 @@ export default defineComponent({
       void (async () => {
         const membershipChanged = await refreshCurrentUserProfile()
         if (membershipChanged) await refreshMapAfterMembershipChange()
+        else if (getPendingMapTreeSelectionRestore()) await refreshMapAfterMembershipChange()
         else if (dailyRouteDate.value) await loadDailyRoute()
         else await refreshMapDataIfStale()
         if (
@@ -3193,6 +3205,62 @@ export default defineComponent({
     const profileOrganizationId = (user: User | null | undefined) =>
       user?.organization?.id || user?.organizationId || ''
 
+    const getPendingMapTreeSelectionRestore = () => {
+      if (selectionRestoreController) return selectionRestoreController.getPending()
+      const intent = localSelectionRestoreIntent
+      if (
+        !intent ||
+        appStore.user?.id !== intent.userId ||
+        mapProfileRestoreKey(appStore.user) !== intent.targetProfileKey
+      ) {
+        localSelectionRestoreIntent = null
+        return null
+      }
+      return intent
+    }
+
+    const isCurrentMapTreeSelectionRestore = (intent: MapTreeSelectionRestoreIntent) =>
+      selectionRestoreController
+        ? selectionRestoreController.isCurrent(intent)
+        : localSelectionRestoreIntent?.id === intent.id &&
+          appStore.user?.id === intent.userId &&
+          mapProfileRestoreKey(appStore.user) === intent.targetProfileKey
+
+    const cancelMapTreeSelectionRestore = (intent?: MapTreeSelectionRestoreIntent) => {
+      selectionRestoreController?.cancel(intent)
+      if (!intent || localSelectionRestoreIntent?.id === intent.id) {
+        localSelectionRestoreIntent = null
+      }
+      selectionRestoreError.value = ''
+    }
+
+    const captureMapTreeSelectionRestore = (
+      userId: string,
+      treeId: string,
+      targetProfileKey: string,
+    ) => {
+      selectionRestoreError.value = ''
+      if (selectionRestoreController) {
+        localSelectionRestoreIntent = null
+        return selectionRestoreController.capture({ userId, treeId, targetProfileKey })
+      }
+      const intent: MapTreeSelectionRestoreIntent = {
+        id: ++localSelectionRestoreId,
+        sessionVersion: 0,
+        userId,
+        treeId,
+        targetProfileKey,
+      }
+      localSelectionRestoreIntent = intent
+      return intent
+    }
+
+    const completeMapTreeSelectionRestore = (intent: MapTreeSelectionRestoreIntent) => {
+      selectionRestoreController?.complete(intent)
+      if (localSelectionRestoreIntent?.id === intent.id) localSelectionRestoreIntent = null
+      selectionRestoreError.value = ''
+    }
+
     const applyCurrentUserProfile = (profile: User) => {
       if (!profile.id) return false
       const previousUser = appStore.user
@@ -3208,6 +3276,25 @@ export default defineComponent({
             previousUser.isActive !== profile.isActive),
       )
 
+      const existingRestoreIntent = getPendingMapTreeSelectionRestore()
+      let selectionRestoreIntent: MapTreeSelectionRestoreIntent | null = null
+      if (membershipChanged && previousUser?.id === profile.id) {
+        if (aiDrawerOpen.value && selectedTree.value?.source === 'MAPTREE') {
+          selectionRestoreIntent = captureMapTreeSelectionRestore(
+            profile.id,
+            selectedTree.value.id,
+            mapProfileRestoreKey(profile),
+          )
+        } else if (existingRestoreIntent) {
+          selectionRestoreIntent = captureMapTreeSelectionRestore(
+            existingRestoreIntent.userId,
+            existingRestoreIntent.treeId,
+            mapProfileRestoreKey(profile),
+          )
+        }
+      }
+      if (!selectionRestoreIntent) cancelMapTreeSelectionRestore()
+
       appStore.setUser(profile)
       quickTreeTutorialUserId.value = profile.id
       quickTreeOrganizationId.value = nextOrganizationId
@@ -3216,11 +3303,8 @@ export default defineComponent({
       if (!membershipChanged) return false
       membershipDataRefreshPending = true
 
-      selectedTreeAfterMembershipChange.value = selectedTree.value
-        ? { tree: selectedTree.value, drawerOpen: aiDrawerOpen.value }
-        : null
       treeDetailsRequest += 1
-      closeAiDrawer()
+      closeAiDrawer(Boolean(selectionRestoreIntent))
       selectedTree.value = null
       if (quickTreeTutorialOpen.value) restoreQuickTreeTutorialPractice(false)
       quickTreeTutorialCheckedKey.value = ''
@@ -3319,6 +3403,54 @@ export default defineComponent({
       }
     }
 
+    const restoreMapTreeSelection = async (activationId: number) => {
+      const intent = getPendingMapTreeSelectionRestore()
+      if (!intent || !isMapActive || isDestroyed || activationId !== mapActivationId) return
+      const isCurrent = () =>
+        isMapActive &&
+        !isDestroyed &&
+        activationId === mapActivationId &&
+        isCurrentMapTreeSelectionRestore(intent)
+
+      try {
+        const { data } = await apiConnect.get<TreeApiRecord>(
+          `/trees/${encodeURIComponent(intent.treeId)}`,
+        )
+        if (!isCurrent()) return
+
+        if (!data || String(data.id || '') !== intent.treeId || data.source !== 'MAPTREE') {
+          cancelMapTreeSelectionRestore(intent)
+          selectedTree.value = null
+          aiDrawerOpen.value = false
+          return
+        }
+
+        const refreshedTree = parseTreeData(data)
+        if (!refreshedTree || refreshedTree.id !== intent.treeId || refreshedTree.source !== 'MAPTREE') {
+          cancelMapTreeSelectionRestore(intent)
+          selectedTree.value = null
+          aiDrawerOpen.value = false
+          return
+        }
+
+        completeMapTreeSelectionRestore(intent)
+        updateTreeCaches(refreshedTree)
+        renderTrees()
+        await openAiDrawer(refreshedTree, undefined, data)
+      } catch (error) {
+        if (!isCurrent()) return
+        const status = isAxiosError(error) ? error.response?.status : undefined
+        if (status === 403 || status === 404) {
+          cancelMapTreeSelectionRestore(intent)
+          selectedTree.value = null
+          aiDrawerOpen.value = false
+          return
+        }
+        selectionRestoreError.value =
+          'Não foi possível atualizar os detalhes da árvore. Tente novamente para consultar a Base MapTree.'
+      }
+    }
+
     const refreshMapAfterMembershipChange = async () => {
       if (membershipRefreshPromise) return membershipRefreshPromise
       const activationId = mapActivationId
@@ -3330,35 +3462,20 @@ export default defineComponent({
           if (!refreshed && isMapActive && !isDestroyed && activationId === mapActivationId) {
             refreshed = await fetchTreesInBounds(true, true)
           }
-          if (!refreshed || !isMapActive || isDestroyed || activationId !== mapActivationId) return
+          if (!refreshed || !isMapActive || isDestroyed || activationId !== mapActivationId) {
+            if (getPendingMapTreeSelectionRestore() && isMapActive && !isDestroyed) {
+              selectionRestoreError.value =
+                'Não foi possível atualizar a área do mapa. Tente novamente para restaurar a árvore selecionada.'
+            }
+            return
+          }
           membershipDataRefreshPending = false
 
           renderTrees()
           renderTreeDensity()
           lastMapDataRefreshAt = Date.now()
 
-          const selected = selectedTreeAfterMembershipChange.value
-          selectedTreeAfterMembershipChange.value = null
-          if (selected && isMapActive && activationId === mapActivationId) {
-            try {
-              const { data } = await apiConnect.get<TreeApiRecord>(
-                `/trees/${encodeURIComponent(selected.tree.id)}`,
-              )
-              if (!isMapActive || isDestroyed || activationId !== mapActivationId) return
-              const refreshedTree = parseTreeData(data)
-              if (refreshedTree) {
-                updateTreeCaches(refreshedTree)
-                selectedTree.value = refreshedTree
-                renderTrees()
-                if (selected.drawerOpen) await openAiDrawer(refreshedTree, undefined, data)
-              }
-            } catch {
-              if (isMapActive && !isDestroyed && activationId === mapActivationId) {
-                closeAiDrawer()
-                selectedTree.value = null
-              }
-            }
-          }
+          await restoreMapTreeSelection(activationId)
 
           if (
             canCreateTreeInOrganization.value &&
@@ -3377,6 +3494,15 @@ export default defineComponent({
       } finally {
         if (membershipRefreshPromise === refresh) membershipRefreshPromise = null
       }
+    }
+
+    const retryMapTreeSelectionRestore = () => {
+      if (!getPendingMapTreeSelectionRestore()) {
+        selectionRestoreError.value = ''
+        return
+      }
+      selectionRestoreError.value = ''
+      void refreshMapAfterMembershipChange()
     }
 
     const revalidateProfileAfterWriteRefusal = async (error: unknown) => {
@@ -4808,6 +4934,7 @@ export default defineComponent({
       savedMeasurement?: Measurement,
       freshDetails?: TreeApiRecord,
     ) => {
+      cancelMapTreeSelectionRestore()
       if (selectedMapPlace.value) clearSelectedMapPlace()
       if (treeIdentityEditingTreeId.value && treeIdentityEditingTreeId.value !== t.id) {
         closeTreeIdentityEditor()
@@ -4919,9 +5046,13 @@ export default defineComponent({
       }
     }
 
-    const closeAiDrawer = () => {
+    const closeAiDrawer = (preserveSelectionRestore = false) => {
+      if (!preserveSelectionRestore) cancelMapTreeSelectionRestore()
+      preserveSelectionRestoreOnDrawerClose = preserveSelectionRestore
+      treeDetailsRequest += 1
       closeTreeIdentityEditor()
       aiDrawerOpen.value = false
+      preserveSelectionRestoreOnDrawerClose = false
     }
 
     const openNestObservationDialog = () => {
@@ -5420,7 +5551,7 @@ export default defineComponent({
         return
       }
 
-      if (membershipChanged || membershipDataRefreshPending) {
+      if (membershipChanged || membershipDataRefreshPending || getPendingMapTreeSelectionRestore()) {
         hasMapActivatedBefore = true
         await refreshMapAfterMembershipChange()
         if (dailyRouteDate.value) {
@@ -5510,12 +5641,14 @@ export default defineComponent({
     })
 
     onDeactivated(() => {
+      cancelMapTreeSelectionRestore()
       pauseMapActivity()
       searchHistoryOpen.value = false
       clearSelectedMapPlace()
     })
 
     onUnmounted(() => {
+      cancelMapTreeSelectionRestore()
       stopQuickTreeTutorialObservers()
       if (quickTreeTutorialOpen.value) restoreQuickTreeTutorialPractice(false)
       detachMapKeyboard()
@@ -5606,6 +5739,8 @@ export default defineComponent({
       snackbar,
       snackbarText,
       snackbarColor,
+      selectionRestoreError,
+      retryMapTreeSelectionRestore,
       selectedTree,
       confirmingMunicipalityTreeId,
       municipalityReviewRefreshPendingTreeId,
@@ -6373,6 +6508,24 @@ export default defineComponent({
           <v-icon icon="mdi-help-circle-outline" />
         </v-btn>
       </div>
+      <v-alert
+        v-if="selectionRestoreError"
+        class="mt-2"
+        density="compact"
+        type="warning"
+        variant="tonal"
+        role="alert"
+        data-testid="map-selection-restore-error"
+      >
+        <span>{{ selectionRestoreError }}</span>
+        <v-btn
+          class="ms-2"
+          size="small"
+          variant="text"
+          data-testid="retry-map-selection-restore"
+          @click="retryMapTreeSelectionRestore"
+        >Tentar novamente</v-btn>
+      </v-alert>
       <v-btn
         v-if="quickTreeBoundaryNeedsManager && quickTreeCanConfigureMunicipality"
         class="map-area-banner__configure"

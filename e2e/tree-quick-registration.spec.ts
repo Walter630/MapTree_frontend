@@ -33,6 +33,7 @@ interface MapFixtureOptions {
   loadedTrees?: Array<{ id: string; latitude: number; longitude: number; [field: string]: unknown }>
   initialProfile?: Record<string, unknown>
   treeDetails?: Record<string, unknown>
+  treeDetailsById?: Record<string, Record<string, unknown> | null>
   speciesList?: typeof species[]
   allowOpenStreetMapTiles?: boolean
 }
@@ -66,8 +67,19 @@ async function prepareMap(page: Page, options: MapFixtureOptions = {}) {
       : route.abort()
   })
   let boundsRequestCount = 0
+  const boundsQueries: string[] = []
+  const treeDetailRequestIds: string[] = []
   let profileRequestCount = 0
   let currentProfileOverride = options.initialProfile
+  let currentLoadedTrees = options.loadedTrees ?? []
+  const currentTreeDetailsById: Record<string, Record<string, unknown> | null> = {
+    ...options.treeDetailsById,
+  }
+  let resolveInitialBounds!: () => void
+  const initialBoundsReady = new Promise<void>((resolve) => { resolveInitialBounds = resolve })
+  let initialBoundsResolved = false
+  let pageLoadCount = 0
+  page.on('load', () => { pageLoadCount += 1 })
   await page.route('**/api/**', async (route) => {
     const request = route.request()
     const url = new URL(request.url())
@@ -109,24 +121,50 @@ async function prepareMap(page: Page, options: MapFixtureOptions = {}) {
     if (url.pathname === '/api/species' && request.method() === 'GET') {
       return route.fulfill({ status: 200, json: options.speciesList ?? [species] })
     }
-    if (
-      options.treeDetails &&
-      request.method() === 'GET' &&
-      /^\/api\/trees\/[^/]+$/.test(url.pathname)
-    ) {
-      return route.fulfill({ status: 200, json: options.treeDetails })
-    }
     if (url.pathname === '/api/trees/nearby' || url.pathname === '/api/trees/bounds') {
       if (url.pathname === '/api/trees/bounds') {
         boundsRequestCount += 1
+        boundsQueries.push(url.search)
         if (options.failBoundsAfterFirst && boundsRequestCount > 1) {
-          return route.fulfill({ status: 503, json: { message: 'temporary failure' } })
+          const response = await route.fulfill({ status: 503, json: { message: 'temporary failure' } })
+          if (!initialBoundsResolved) {
+            initialBoundsResolved = true
+            resolveInitialBounds()
+          }
+          return response
         }
       }
       if (options.treesUnavailable) {
-        return route.fulfill({ status: 503, json: { message: 'temporary failure' } })
+        const response = await route.fulfill({ status: 503, json: { message: 'temporary failure' } })
+        if (url.pathname === '/api/trees/bounds' && !initialBoundsResolved) {
+          initialBoundsResolved = true
+          resolveInitialBounds()
+        }
+        return response
       }
-      return route.fulfill({ status: 200, json: options.loadedTrees ?? [] })
+      const response = await route.fulfill({ status: 200, json: currentLoadedTrees })
+      if (url.pathname === '/api/trees/bounds' && !initialBoundsResolved) {
+        initialBoundsResolved = true
+        resolveInitialBounds()
+      }
+      return response
+    }
+    if (request.method() === 'GET' && /^\/api\/trees\/[^/]+$/.test(url.pathname)) {
+      const treeId = decodeURIComponent(url.pathname.slice('/api/trees/'.length))
+      treeDetailRequestIds.push(treeId)
+      if (Object.prototype.hasOwnProperty.call(currentTreeDetailsById, treeId)) {
+        const detail = currentTreeDetailsById[treeId]
+        return detail
+          ? route.fulfill({ status: 200, json: detail })
+          : route.fulfill({ status: 404, json: { message: 'tree not found' } })
+      }
+      if (options.treeDetails && (!options.treeDetails.id || String(options.treeDetails.id) === treeId)) {
+        return route.fulfill({ status: 200, json: options.treeDetails })
+      }
+      if (options.treeDetails || Object.keys(currentTreeDetailsById).length > 0) {
+        return route.fulfill({ status: 404, json: { message: 'tree not found' } })
+      }
+      return route.fulfill({ status: 200, json: [] })
     }
     if (url.pathname === '/api/regions' || url.pathname === '/api/trees/cities') {
       return route.fulfill({ status: 200, json: [] })
@@ -137,6 +175,12 @@ async function prepareMap(page: Page, options: MapFixtureOptions = {}) {
   await expect(page.getByTestId('map-area-banner')).toBeVisible()
   return {
     setProfile: (profile: Record<string, unknown>) => { currentProfileOverride = profile },
+    setLoadedTrees: (trees: MapFixtureOptions['loadedTrees']) => { currentLoadedTrees = trees ?? [] },
+    setTreeDetails: (id: string, detail: Record<string, unknown> | null) => { currentTreeDetailsById[id] = detail },
+    getTreeDetailRequestIds: () => [...treeDetailRequestIds],
+    getBoundsQueries: () => [...boundsQueries],
+    waitForInitialBounds: () => initialBoundsReady,
+    getPageLoadCount: () => pageLoadCount,
     getBoundsRequestCount: () => boundsRequestCount,
     getProfileRequestCount: () => profileRequestCount,
   }
@@ -346,32 +390,67 @@ test('recusa de gravação revalida o vínculo e encerra o rascunho sem recarreg
   expect(await page.evaluate(() => localStorage.getItem('accessToken'))).toBe('playwright-test-token')
 })
 
-test('gestor perde o vínculo na mesma sessão, relê a árvore acessível e não recarrega o mapa', async ({ page }) => {
+test('gestor perde o vínculo com a árvore MapTree aberta e restaura detalhes atuais sem recarregar', async ({ page }) => {
   const baseTree = {
     id: 'base-tree',
+    name: 'Ipê compartilhado',
     createdById: 'admin-owner',
     source: 'MAPTREE',
     municipalityCode: '2304400',
     verificationStatus: 'PENDING',
-    canConfirmMunicipality: false,
+    reviewState: 'PENDING',
+    canConfirmMunicipality: true,
     latitude: -5.18,
     longitude: -38.12,
     status: 'NORMAL',
     species: { commonName: 'Ipê', scientificName: 'Handroanthus' },
   }
+  const privateTree = {
+    id: 'private-tree',
+    name: 'Árvore privada',
+    createdById: userId,
+    source: 'USER',
+    isMine: true,
+    latitude: -5.179,
+    longitude: -38.121,
+    status: 'NORMAL',
+    species: { commonName: 'Oiti', scientificName: 'Licania tomentosa' },
+  }
+  const updatedBaseTree = {
+    ...baseTree,
+    name: 'Ipê compartilhado atualizado',
+    canConfirmMunicipality: false,
+  }
   const fixture = await prepareMap(page, {
     role: 'MANAGER',
     path: '/manager/map',
-    loadedTrees: [baseTree],
-    treeDetails: baseTree,
+    viewport: { width: 1280, height: 900 },
+    loadedTrees: [baseTree, privateTree],
+    treeDetailsById: {
+      'base-tree': baseTree,
+      'private-tree': null,
+    },
   })
+  await fixture.waitForInitialBounds()
   const marker = page.getByRole('button', { name: /identificação base-tree/i })
   await expect(marker).toBeVisible()
+  await expect(page.getByRole('button', { name: /identificação private-tree/i })).toBeVisible()
   await marker.click()
   await expect(page.locator('.ai-drawer')).toBeVisible()
+  await expect(page.getByTestId('confirm-map-tree-municipality')).toBeVisible()
+  await expect(page.getByTestId('ai-drawer-tree-name')).toHaveText('Ipê compartilhado')
+  const initialTreeDetailReads = fixture.getTreeDetailRequestIds().filter((id) => id === 'base-tree').length
+  expect(initialTreeDetailReads).toBe(1)
+  await page.locator('#pruning-map-container').evaluate((element) => {
+    element.setAttribute('data-e2e-map-instance', 'before-unlink')
+  })
   const boundsBeforeUnlink = fixture.getBoundsRequestCount()
+  const boundsQueryBeforeUnlink = fixture.getBoundsQueries().at(-1)
   const urlBeforeUnlink = page.url()
+  const accessTokenBeforeUnlink = await page.evaluate(() => localStorage.getItem('accessToken'))
 
+  fixture.setLoadedTrees([updatedBaseTree])
+  fixture.setTreeDetails('base-tree', updatedBaseTree)
   fixture.setProfile({
     id: userId,
     name: 'Gestor sem vínculo',
@@ -387,10 +466,22 @@ test('gestor perde o vínculo na mesma sessão, relê a árvore acessível e nã
   await expect(page.getByTestId('map-tap-instruction')).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Como cadastrar' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: /identificação base-tree/i })).toBeVisible()
+  await expect(page.getByRole('button', { name: /identificação private-tree/i })).toHaveCount(0)
   await expect(page.locator('.ai-drawer')).toBeVisible()
+  await expect(page.getByTestId('ai-drawer-tree-name')).toHaveText('Ipê compartilhado atualizado')
+  await expect(page.getByTestId('confirm-map-tree-municipality')).toHaveCount(0)
   expect(fixture.getProfileRequestCount()).toBeGreaterThan(1)
-  expect(fixture.getBoundsRequestCount()).toBeGreaterThan(boundsBeforeUnlink)
+  expect(fixture.getBoundsRequestCount()).toBe(boundsBeforeUnlink + 1)
+  expect(fixture.getBoundsQueries().at(-1)).toBe(boundsQueryBeforeUnlink)
+  expect(fixture.getTreeDetailRequestIds().filter((id) => id === 'base-tree')).toHaveLength(2)
+  expect(await page.evaluate(() => localStorage.getItem('accessToken'))).toBe(accessTokenBeforeUnlink)
   expect(page.url()).toBe(urlBeforeUnlink)
+  expect(fixture.getPageLoadCount()).toBe(1)
+  await expect(page.locator('#pruning-map-container')).toHaveAttribute(
+    'data-e2e-map-instance',
+    'before-unlink',
+  )
+  expect(await page.evaluate(async () => (await fetch('/api/trees/private-tree')).status)).toBe(404)
 })
 
 test('perda de vínculo encerra a prática do tutorial no retorno à aba', async ({ page }) => {
@@ -418,7 +509,7 @@ test('perda de vínculo encerra a prática do tutorial no retorno à aba', async
   await expect(page.getByTestId('map-tap-instruction')).toHaveCount(0)
 })
 
-test('repete uma vez a consulta de árvores quando os limites mudam durante a resposta', async ({ page }) => {
+test('repete uma vez bounds com os novos limites após movimento durante a resposta', async ({ page }) => {
   const baseTree = {
     id: 'base-tree',
     createdById: 'admin-owner',
@@ -431,18 +522,20 @@ test('repete uma vez a consulta de árvores quando os limites mudam durante a re
   const fixture = await prepareMap(page, {
     role: 'MANAGER',
     path: '/manager/map',
+    viewport: { width: 1280, height: 900 },
     loadedTrees: [baseTree],
   })
+  await fixture.waitForInitialBounds()
   let releaseBounds!: () => void
   let signalHeldRequest!: () => void
   const heldBounds = new Promise<void>((resolve) => { releaseBounds = resolve })
   const heldRequestStarted = new Promise<void>((resolve) => { signalHeldRequest = resolve })
-  let holdNextBoundsRequest = false
-  let revalidationBoundsRequests = 0
-  let lastRevalidationBoundsRequestAt = Date.now()
-  await page.route('**/api/trees/bounds', async (route) => {
-    revalidationBoundsRequests += 1
-    lastRevalidationBoundsRequestAt = Date.now()
+  const revalidationBoundsQueries: string[] = []
+  let holdNextBoundsRequest = true
+  await page.route('**/api/**', async (route) => {
+    const url = new URL(route.request().url())
+    if (url.pathname !== '/api/trees/bounds') return route.fallback()
+    revalidationBoundsQueries.push(url.search)
     if (!holdNextBoundsRequest) return route.fallback()
     holdNextBoundsRequest = false
     signalHeldRequest()
@@ -459,25 +552,29 @@ test('repete uma vez a consulta de árvores quando os limites mudam durante a re
     organizationId: null,
     organization: null,
   })
-  holdNextBoundsRequest = true
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
-  await heldRequestStarted
-  const map = page.locator('#pruning-map-container')
-  const mapBox = (await map.boundingBox()) ?? { x: 0, y: 0, width: 0, height: 0 }
-  expect(mapBox.width).toBeGreaterThan(0)
-  expect(mapBox.height).toBeGreaterThan(0)
-  await page.mouse.move(mapBox.x + mapBox.width - 90, mapBox.y + mapBox.height - 110)
-  await page.mouse.down()
-  await page.mouse.move(mapBox.x + mapBox.width - 240, mapBox.y + mapBox.height - 110, { steps: 5 })
-  await page.mouse.up()
-  releaseBounds()
+  try {
+    await heldRequestStarted
+    const map = page.locator('#pruning-map-container')
+    const mapPane = page.locator('.leaflet-map-pane')
+    const mapBox = (await map.boundingBox())!
+    expect(mapBox.width).toBeGreaterThan(0)
+    expect(mapBox.height).toBeGreaterThan(0)
+    const paneStyleBeforeMove = await mapPane.getAttribute('style')
+    await page.mouse.move(mapBox.x + mapBox.width - 90, mapBox.y + mapBox.height - 110)
+    await page.mouse.down()
+    await page.mouse.move(mapBox.x + mapBox.width - 240, mapBox.y + mapBox.height - 110, { steps: 5 })
+    await page.mouse.up()
+    await expect.poll(() => mapPane.getAttribute('style')).not.toBe(paneStyleBeforeMove)
+  } finally {
+    releaseBounds()
+  }
 
   await expect(page.getByTestId('map-readonly-title')).toBeVisible()
-  await expect.poll(() => revalidationBoundsRequests).toBe(2)
-  await expect.poll(() => Date.now() - lastRevalidationBoundsRequestAt, {
-    intervals: [100, 250, 500],
-  }).toBeGreaterThan(400)
-  expect(revalidationBoundsRequests).toBe(2)
+  await expect.poll(() => revalidationBoundsQueries.length).toBe(2)
+  expect(revalidationBoundsQueries).toHaveLength(2)
+  expect(revalidationBoundsQueries[1]).not.toBe(revalidationBoundsQueries[0])
+  await expect(page.getByRole('button', { name: /identificação base-tree/i })).toHaveCount(1)
 })
 
 test('estados de carregamento do limite e catálogo vazio ficam claros', async ({ page }) => {
