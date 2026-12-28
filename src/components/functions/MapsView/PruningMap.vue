@@ -6310,6 +6310,13 @@ export default defineComponent({
           {{ quickTreeIsAdmin ? quickTreeMunicipalityName || 'Selecione o município IBGE no cadastro' : quickTreeMunicipalityName || (quickTreeBoundaryLoading ? 'Carregando município…' : 'Município não configurado') }}
         </strong>
         <span
+          v-if="quickTreeReadOnly"
+          class="map-area-banner__ready"
+          role="status"
+          data-testid="map-area-status"
+        >Você pode consultar e abrir as árvores compartilhadas.</span>
+        <span
+          v-else
           :class="quickTreeBoundaryReady ? 'map-area-banner__ready' : 'map-area-banner__pending'"
           role="status"
           data-testid="map-area-status"
@@ -6320,13 +6327,6 @@ export default defineComponent({
           v-if="quickTreeBoundaryNeedsManager && !quickTreeCanConfigureMunicipality"
           class="map-area-banner__pending"
           data-testid="map-manager-guidance"
-          v-if="quickTreeReadOnly"
-          class="map-area-banner__ready"
-          role="status"
-          data-testid="map-area-status"
-        >Você pode consultar e abrir as árvores compartilhadas.</span>
-        <span
-          v-else
         >Peça ao gestor para configurar o município oficial.</span>
         <span
           v-else-if="quickTreeBoundaryNeedsManager && quickTreeCanConfigureMunicipality"
