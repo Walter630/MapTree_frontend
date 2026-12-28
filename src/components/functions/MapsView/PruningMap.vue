@@ -428,7 +428,7 @@ export default defineComponent({
         hasActiveOrganizationMembership.value,
     )
     const canImportTreeCsv = computed(() =>
-      appStore.user?.role === 'ADMIN' ||
+      String(appStore.user?.role || '').toUpperCase() === 'ADMIN' ||
       hasActiveManagerOrganization.value,
     )
     const canAccessSoilLayer = computed(() =>
@@ -604,12 +604,12 @@ export default defineComponent({
     const snackbarText = ref('')
     const snackbarColor = ref('success')
     const selectedTree = ref<TreeOnMap | null>(null)
+    const selectedTreeAfterMembershipChange = ref<{ tree: TreeOnMap; drawerOpen: boolean } | null>(null)
     const confirmingMunicipalityTreeId = ref<string | null>(null)
     const municipalityReviewRefreshPendingTreeId = ref<string | null>(null)
     const treeIdentityEditOpen = ref(false)
     const treeIdentityEditingTreeId = ref<string | null>(null)
     const treeIdentityName = ref('')
-    const selectedTreeAfterMembershipChange = ref<{ tree: TreeOnMap; drawerOpen: boolean } | null>(null)
     const treeIdentitySpeciesId = ref('')
     const treeIdentityUpdatedAt = ref('')
     const treeIdentitySpeciesOptions = ref<TreeSpeciesOption[]>([])
@@ -746,14 +746,16 @@ export default defineComponent({
     const treeDataError = ref('')
     const soilDataError = ref('')
     const quickTreeIsAdmin = computed(() => appStore.user?.role === 'ADMIN')
-    const quickTreeCanManageSpecies = computed(() =>
-      appStore.user?.role === 'ADMIN' || hasActiveManagerOrganization.value,
-    )
-    const quickTreeRequiresMunicipalityBoundary = computed(() => !quickTreeTutorialPractice.value)
-    const quickTreeCanConfigureMunicipality = computed(() => hasActiveManagerOrganization.value)
     const quickTreeReadOnly = computed(
       () => isManagerProfile.value && !hasActiveManagerOrganization.value,
     )
+    const quickTreeCanManageSpecies = computed(() =>
+      appStore.user?.role === 'ADMIN' || hasActiveManagerOrganization.value,
+    )
+    const quickTreeRequiresMunicipalityBoundary = computed(
+      () => canCreateTreeInOrganization.value && !quickTreeIsAdmin.value && !quickTreeTutorialPractice.value,
+    )
+    const quickTreeCanConfigureMunicipality = computed(() => hasActiveManagerOrganization.value)
     const quickTreeSpecies = ref<QuickTreeSpecies[]>([])
     const quickTreeSpeciesId = ref('')
     const quickTreeSpeciesLoaded = ref(false)
@@ -3107,6 +3109,7 @@ export default defineComponent({
     }
 
     const beginQuickTreeTutorialPractice = () => {
+      if (!canCreateTreeInOrganization.value) return
       if (quickTreeSaving.value || quickTreeTutorialPractice.value) return
       if (quickTreeAttemptKey.value && quickTreeSaveError.value) {
         notify('Confirme primeiro o resultado da tentativa de cadastro antes de abrir a prática.', 'warning')
@@ -3114,7 +3117,6 @@ export default defineComponent({
       }
       quickTreeTutorialSnapshot.value = {
         registrationMode: treeRegistrationMode.value,
-      if (!canCreateTreeInOrganization.value) return
         minimized: treeRegistrationMinimized.value,
         action: treeRegistrationAction.value,
         flowState: quickTreeFlowState.value,
@@ -3188,13 +3190,6 @@ export default defineComponent({
       },
     )
 
-    const loadQuickTreeMunicipalityBoundary = async (fitBounds = false) => {
-      if (!isMapActive) return
-      const activationId = mapActivationId
-      quickTreeBoundaryError.value = ''
-      quickTreeBoundaryNeedsManager.value = false
-      if (quickTreeIsAdmin.value) {
-        if (quickTreeMunicipalityGeometry.value) {
     const profileOrganizationId = (user: User | null | undefined) =>
       user?.organization?.id || user?.organizationId || ''
 
@@ -3392,13 +3387,20 @@ export default defineComponent({
       return membershipChanged
     }
 
-          drawQuickTreeMunicipalityLayer(quickTreeMunicipalityGeometry.value, fitBounds)
-        }
-        return
+    const loadQuickTreeMunicipalityBoundary = async (fitBounds = false) => {
+      if (!isMapActive) return
+      const activationId = mapActivationId
       const membershipChanged = await refreshCurrentUserProfile()
       if (isDestroyed || !isMapActive || activationId !== mapActivationId) return
       if (membershipChanged) await refreshMapAfterMembershipChange()
       if (isDestroyed || !isMapActive || activationId !== mapActivationId) return
+      quickTreeBoundaryError.value = ''
+      quickTreeBoundaryNeedsManager.value = false
+      if (quickTreeIsAdmin.value) {
+        if (quickTreeMunicipalityGeometry.value) {
+          drawQuickTreeMunicipalityLayer(quickTreeMunicipalityGeometry.value, fitBounds)
+        }
+        return
       }
       if (quickTreeRequiresMunicipalityBoundary.value && quickTreeMunicipalityGeometry.value) {
         drawQuickTreeMunicipalityLayer(quickTreeMunicipalityGeometry.value, fitBounds)
@@ -3724,6 +3726,7 @@ export default defineComponent({
     }
 
     const queueTreeRegistrationMapTap = (point: L.LatLng) => {
+      if (!canCreateTreeInOrganization.value && !quickTreeTutorialPractice.value) return
       if (quickTreeSaving.value) return
       if (quickTreeTutorialPractice.value && quickTreeTutorialStep.value >= 3) return
       if (quickTreeAttemptKey.value && quickTreeSaveError.value) return
@@ -3731,7 +3734,6 @@ export default defineComponent({
         isAdmin: quickTreeIsAdmin.value,
         requiresMunicipalityBoundary: quickTreeRequiresMunicipalityBoundary.value,
         boundaryLoading: quickTreeBoundaryLoading.value,
-      if (!canCreateTreeInOrganization.value && !quickTreeTutorialPractice.value) return
         boundaryError: quickTreeBoundaryError.value,
         hasMunicipalityGeometry: Boolean(quickTreeMunicipalityGeometry.value),
       })) return
@@ -3794,6 +3796,7 @@ export default defineComponent({
         pendingMapMeasurement.value = null
         notify('Árvore e medição cadastradas.', 'success')
       } catch (error) {
+        await revalidateProfileAfterWriteRefusal(error)
         pending.state = 'uncertain'
         pending.message = `A árvore foi salva. A medição não foi confirmada: ${getApiErrorMessage(error, 'confira o histórico antes de tentar novamente.')}`
       }
@@ -3801,7 +3804,6 @@ export default defineComponent({
 
     const checkPendingMapMeasurement = async () => {
       const pending = pendingMapMeasurement.value
-        await revalidateProfileAfterWriteRefusal(error)
       if (!pending || pending.state === 'checking' || pending.state === 'saving') return
       pending.state = 'checking'
       pending.message = 'Conferindo o histórico da árvore…'
@@ -3984,13 +3986,6 @@ export default defineComponent({
           void postPendingMapMeasurement()
         }
       } catch (error) {
-        const response = (error as {
-          response?: { status?: number; data?: { message?: string | string[] } }
-        })?.response
-        const responseMessage = Array.isArray(response?.data?.message)
-          ? response.data.message.join(' ')
-          : response?.data?.message || ''
-        const boundaryRejected = Boolean(
         const membershipChanged = await revalidateProfileAfterWriteRefusal(error)
         if (membershipChanged) {
           if (quickTreeAttemptKey.value) clearTreeCreateAttemptKey(quickTreeAttemptKey.value)
@@ -4005,6 +4000,13 @@ export default defineComponent({
           notify('Seu vínculo mudou. O rascunho foi encerrado; confira o perfil antes de cadastrar.', 'warning')
           return
         }
+        const response = (error as {
+          response?: { status?: number; data?: { message?: string | string[] } }
+        })?.response
+        const responseMessage = Array.isArray(response?.data?.message)
+          ? response.data.message.join(' ')
+          : response?.data?.message || ''
+        const boundaryRejected = Boolean(
           response?.status === 400 &&
             /(ponto|árvore|localiza|coordenad).*(município|limite)|(município|limite).*(ponto|árvore|localiza|coordenad)/i.test(
               responseMessage,
@@ -4280,6 +4282,8 @@ export default defineComponent({
         closeTreeIdentityEditor()
         notify('Nome e espécie atualizados no mapa.', 'success')
       } catch (error) {
+        const membershipChanged = await revalidateProfileAfterWriteRefusal(error)
+        if (membershipChanged) return
         const status = isAxiosError(error) ? error.response?.status : undefined
         treeIdentityError.value = status === 409
           ? 'A árvore foi atualizada por outra pessoa. Feche esta edição e abra novamente para carregar a versão atual.'
@@ -4287,8 +4291,6 @@ export default defineComponent({
       } finally {
         treeIdentitySaving.value = false
       }
-        const membershipChanged = await revalidateProfileAfterWriteRefusal(error)
-        if (membershipChanged) return
     }
 
     const canEditTreeLocation = (tree: TreeOnMap) => {
@@ -4572,6 +4574,8 @@ export default defineComponent({
         if (dailyRouteDate.value) void loadDailyRoute()
         notify('Localização da árvore atualizada e registrada no histórico.', 'success')
       } catch (error) {
+        const membershipChanged = await revalidateProfileAfterWriteRefusal(error)
+        if (membershipChanged) return
         const status = isAxiosError(error) ? error.response?.status : undefined
         if (status === 409) {
           locationEditConflict.value = true
@@ -4579,8 +4583,6 @@ export default defineComponent({
         } else {
           locationEditError.value = getApiErrorMessage(
             error,
-        const membershipChanged = await revalidateProfileAfterWriteRefusal(error)
-        if (membershipChanged) return
             error instanceof Error ? error.message : 'Não foi possível salvar a localização. Seus dados continuam no rascunho.',
           )
         }
@@ -4826,7 +4828,6 @@ export default defineComponent({
         // LAZY LOAD: Busca detalhes completos apenas ao abrir a gaveta
         const data = freshDetails || (await apiConnect.get<TreeApiRecord>(`/trees/${t.id}`)).data || {}
         if (!isCurrent()) return
-        const data: Partial<TreeApiRecord> = res.data || {}
         const updatedTree = parseTreeData({
           ...t,
           ...data,
@@ -4979,17 +4980,17 @@ export default defineComponent({
         notify('Vistoria de ninhos registrada.', 'success')
       } catch (error) {
         console.error('Erro ao registrar vistoria de ninhos:', error)
+        const membershipChanged = await revalidateProfileAfterWriteRefusal(error)
+        if (membershipChanged) {
+          notify('Seu vínculo mudou. A vistoria foi encerrada; confira o perfil antes de tentar novamente.', 'warning')
+          return
+        }
         notify('Não foi possível registrar a vistoria. Tente novamente.', 'error')
       } finally {
         savingNestObservation.value = false
       }
     }
 
-        const membershipChanged = await revalidateProfileAfterWriteRefusal(error)
-        if (membershipChanged) {
-          notify('Seu vínculo mudou. A vistoria foi encerrada; confira o perfil antes de tentar novamente.', 'warning')
-          return
-        }
     /* ---------- Watcher Reativo para Render ---------- */
     let renderTimeout: ReturnType<typeof setTimeout> | null = null
     watch(filteredTrees, () => {
@@ -5294,13 +5295,13 @@ export default defineComponent({
       // quando o movimento termina ('moveend').
       map.on('moveend', () => {
         updateMapState()
+        if (membershipRefreshInProgress) return
 
         // Debounce para carregamento automático
         if (tileLoadTimeout) clearTimeout(tileLoadTimeout)
         tileLoadTimeout = setTimeout(() => {
           // Aborta se o componente já foi desmontado (evita vnode null)
           if (isDestroyed || !isMapActive || !map || isMapReactivating) return
-        if (membershipRefreshInProgress) return
 
           const zoom = mapZoom.value
           const currentBounds = mapBounds.value
@@ -5389,14 +5390,14 @@ export default defineComponent({
       const treeMapMutations = applyPendingTreeMapMutations()
       isMapActive = true
       attachMapKeyboard()
+      const membershipChanged = await refreshCurrentUserProfile()
+      if (!map || isDestroyed || !isMapActive) return
       for (const tree of trees.value) {
         if (['PENDING', 'PROCESSING'].includes(tree.soilStatus || '')) {
           scheduleTreeSoilRefresh(tree.id, tree.latitude, tree.longitude)
         }
       }
       await nextTick()
-      const membershipChanged = await refreshCurrentUserProfile()
-      if (!map || isDestroyed || !isMapActive) return
       isMapReactivating = true
       map.invalidateSize({ pan: false })
       mapBounds.value = map.getBounds()
@@ -5419,12 +5420,6 @@ export default defineComponent({
         return
       }
 
-      if (!hasMapActivatedBefore) {
-        hasMapActivatedBefore = true
-        return
-      }
-
-      const savedTreeId = currentRoute.query.treeMapSavedTreeId
       if (membershipChanged || membershipDataRefreshPending) {
         hasMapActivatedBefore = true
         await refreshMapAfterMembershipChange()
@@ -5444,6 +5439,12 @@ export default defineComponent({
         return
       }
 
+      if (!hasMapActivatedBefore) {
+        hasMapActivatedBefore = true
+        return
+      }
+
+      const savedTreeId = currentRoute.query.treeMapSavedTreeId
       if (typeof savedTreeId === 'string' && savedTreeId) {
         clearTreeRegistrationPoint()
         treeRegistrationMode.value = false
@@ -5672,6 +5673,7 @@ export default defineComponent({
       quickTreeBoundaryNeedsManager,
       quickTreeCanConfigureMunicipality,
       quickTreeIsAdmin,
+      quickTreeReadOnly,
       canCreateTreeInOrganization,
       quickTreeCanManageSpecies,
       quickTreeMunicipalityGeometry,
@@ -5680,7 +5682,6 @@ export default defineComponent({
       quickTreeBoundaryReady,
       quickTreeCanSave,
       toggleTreeRegistrationMode,
-      quickTreeReadOnly,
       saveQuickTree,
       retryQuickTree,
       startAnotherQuickTree,
@@ -6362,6 +6363,7 @@ export default defineComponent({
           Ver área
         </v-btn>
         <v-btn
+          v-if="canCreateTreeInOrganization"
           icon
           size="small"
           variant="text"
@@ -6372,7 +6374,6 @@ export default defineComponent({
         </v-btn>
       </div>
       <v-btn
-          v-if="canCreateTreeInOrganization"
         v-if="quickTreeBoundaryNeedsManager && quickTreeCanConfigureMunicipality"
         class="map-area-banner__configure"
         size="small"
