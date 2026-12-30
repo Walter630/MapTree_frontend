@@ -1,8 +1,12 @@
 <script lang="ts">
 import type { TreeApiRecord } from '@/types/treeApi'
 import { isAxiosError } from 'axios'
-import { NEST_ICON, speciesIcon, TREE_MARKER_SIZE_OPTIONS } from '@/utils/speciesDisplay'
-import { createTreeClusterIcon, createTreeSpeciesMarkerIcon } from '@/utils/treeMarkerIcons'
+import { NEST_ICON, speciesMarkerAsset, TREE_MARKER_SIZE_OPTIONS } from '@/utils/speciesDisplay'
+import {
+  BASE_MAPTREE_LOGO_SRC,
+  createTreeClusterIcon,
+  createTreeSpeciesMarkerIcon,
+} from '@/utils/treeMarkerIcons'
 import { useTreeMarkerPreference } from '@/utils/treeMarkerPreference'
 import {
   defineAsyncComponent,
@@ -62,6 +66,8 @@ import { getDensestTreeMapCluster, uniqueTreeMapPoints } from '@/utils/treeMapVi
 import { selectTreeMapTrees, type TreeMapQuickFilter } from '@/utils/treeMapSelection'
 import { clearTreeCreateAttemptKey, getTreeCreateAttemptKey } from '@/utils/treeCreateAttempt'
 import { getApiErrorMessage } from '@/utils/apiError'
+import { treeStatusLabel } from '@/utils/treeStatusLabel'
+import { themePreferenceInjectionKey } from '@/utils/themePreference'
 import { canEditTreeIdentity } from '@/utils/treeEditPermissions'
 import { canReviewTreeMunicipality } from '@/utils/treeMunicipalityReviewAccess'
 import { confirmExistingTreeMunicipality } from '@/utils/treeMunicipalityReviewApi'
@@ -399,6 +405,7 @@ export default defineComponent({
   setup() {
     const currentRoute = useRoute()
     const appStore = useAppStore()
+    const themePreference = inject(themePreferenceInjectionKey, null)
     const selectionRestoreController = inject(mapTreeSelectionRestoreKey, null)
     let localSelectionRestoreIntent: MapTreeSelectionRestoreIntent | null = null
     let localSelectionRestoreId = 0
@@ -477,16 +484,16 @@ export default defineComponent({
     // reativo/mapa, evitando o erro "vnode is null" ao sair da rota do mapa.
     let isDestroyed = false
     let isMapActive = true
-    const soilEnrichmentTimers = new Map<string, ReturnType<typeof setTimeout>>()
-    const soilEnrichmentPollAttempts = new Map<string, number>()
-    let isMapReactivating = false
-    let hasMapActivatedBefore = false
-    let mapActivationId = 0
     let profileRefreshPromise: Promise<boolean> | null = null
     let profileRefreshActivationId = -1
     let membershipRefreshPromise: Promise<void> | null = null
     let membershipRefreshInProgress = false
     let membershipDataRefreshPending = false
+    const soilEnrichmentTimers = new Map<string, ReturnType<typeof setTimeout>>()
+    const soilEnrichmentPollAttempts = new Map<string, number>()
+    let isMapReactivating = false
+    let hasMapActivatedBefore = false
+    let mapActivationId = 0
     let lastMapDataRefreshAt = 0
     let municipalityBoundaryRequestId = 0
     let quickTreeSpeciesRequestId = 0
@@ -733,7 +740,7 @@ export default defineComponent({
       },
       {
         title: 'Confira a posição',
-        detail: 'O painel Nova árvore corresponde ao ponto escolhido. Arraste o pino ou toque noutro lugar para ajustar.',
+        detail: 'O painel Nova árvore corresponde ao ponto escolhido. Arraste o pino ou toque em outro lugar para ajustar.',
         icon: 'mdi-map-marker-move-outline',
       },
       {
@@ -5136,6 +5143,12 @@ export default defineComponent({
     })
     watch(treeMarkerSize, refreshTreeMarkerIcons)
     watch([showTreeDensityLayer, treeDensityHeatPoints, dailyRouteDate], renderTreeDensity)
+    watch(
+      () => themePreference?.preference.value,
+      () => {
+        if (showSoilLayer.value) renderSoilLayerLocal()
+      },
+    )
     watch(dailyRouteVisible, () => {
       renderTrees()
       renderTreeDensity()
@@ -5685,7 +5698,9 @@ export default defineComponent({
     })
 
     return {
-      speciesIcon,
+      speciesMarkerAsset,
+      treeStatusLabel,
+      BASE_MAPTREE_LOGO_SRC,
       NEST_ICON,
       trees,
       filteredTrees,
@@ -6073,7 +6088,6 @@ export default defineComponent({
               :color="locating ? 'primary' : undefined"
               :loading="locating"
               :aria-label="locating ? 'Obtendo localização' : 'Minha localização'"
-              title="Minha localização"
               @click="goToUserLocation(true)"
             >
               <v-icon>mdi-crosshairs-gps</v-icon>
@@ -6087,10 +6101,11 @@ export default defineComponent({
               v-bind="props"
               variant="text"
               class="map-navigation-rail__button map-tool-btn"
-              :color="isSimulationMode ? 'amber-darken-3' : undefined"
+              :class="{ 'map-tool-btn--active': isSimulationMode }"
+              :color="isSimulationMode ? 'primary' : undefined"
               :aria-pressed="isSimulationMode"
               :aria-label="isSimulationMode ? 'Cancelar definição de posição' : 'Definir minha posição'"
-              title="Definir minha posição"
+              data-testid="define-position-toggle"
               @click="toggleSimulationMode"
             >
               <v-icon>{{ isSimulationMode ? 'mdi-map-marker-question' : 'mdi-map-marker-account' }}</v-icon>
@@ -6104,11 +6119,12 @@ export default defineComponent({
               v-bind="props"
               variant="text"
               class="map-navigation-rail__button map-tool-btn"
-              :color="showSoilLayer ? 'brown-darken-2' : undefined"
+              :class="{ 'map-tool-btn--active': showSoilLayer }"
+              :color="showSoilLayer ? 'primary' : undefined"
               :loading="loadingSoil"
               :aria-pressed="showSoilLayer"
               aria-label="Camada de solo"
-              title="Camada de solo"
+              data-testid="soil-layer-toggle"
               @click="toggleSoilLayer"
             >
               <v-icon>{{ showSoilLayer ? 'mdi-layers' : 'mdi-layers-outline' }}</v-icon>
@@ -6124,7 +6140,6 @@ export default defineComponent({
               class="map-navigation-rail__button map-tool-btn"
               :aria-label="isExpanded ? 'Reduzir mapa' : 'Expandir mapa'"
               :aria-pressed="isExpanded"
-              :title="isExpanded ? 'Reduzir mapa' : 'Expandir mapa'"
               @click="toggleExpand"
             >
               <v-icon>{{ isExpanded ? 'mdi-fullscreen-exit' : 'mdi-fullscreen' }}</v-icon>
@@ -6268,6 +6283,7 @@ export default defineComponent({
           :loading="searching"
           bg-color="surface"
           class="search-input"
+          :class="{ 'search-input--centered': !searchQuery }"
           data-testid="map-address-search"
           @focus="searchHistoryOpen = searchHistory.length > 0 || savedMapPlaces.length > 0 || savedMapTrees.length > 0"
           @click="searchHistoryOpen = searchHistory.length > 0 || savedMapPlaces.length > 0 || savedMapTrees.length > 0"
@@ -6413,7 +6429,9 @@ export default defineComponent({
         <strong>Árvores em até 750 m</strong>
         <p v-if="!nearbyTrees.length">Nenhuma árvore cadastrada perto deste local.</p>
         <button v-for="tree in nearbyTrees" :key="tree.id" type="button" @click="openNearestTree(tree)">
-          <span class="map-place-details__nearby-icon">{{ speciesIcon(tree.speciesName) }}</span>
+          <span class="map-place-details__nearby-icon">
+            <img :src="speciesMarkerAsset(tree.speciesName, tree.scientificName)" alt="" width="22" height="22" />
+          </span>
           <span><strong>{{ tree.name || tree.speciesName }}</strong><small>{{ tree.name ? `Espécie: ${tree.speciesName}` : tree.address || 'Endereço não informado' }}</small></span>
           <v-icon size="18">mdi-chevron-right</v-icon>
         </button>
@@ -6427,8 +6445,8 @@ export default defineComponent({
           target="_blank"
           rel="noopener noreferrer"
           prepend-icon="mdi-open-in-new"
-          aria-label="Abrir Street View em nova guia"
-        >Abrir Street View</v-btn>
+          aria-label="Abrir visualização da rua em nova guia"
+        >Abrir visualização da rua</v-btn>
       </div>
     </v-card>
 
@@ -6560,7 +6578,7 @@ export default defineComponent({
             <span>Todas</span>
           </v-btn>
           <v-btn value="MAPTREE" size="small" aria-label="Mostrar somente a Base MapTree" title="Base MapTree">
-            <span class="tree-origin-filter__badge" aria-hidden="true">M</span>
+            <img class="tree-origin-filter__badge" :src="BASE_MAPTREE_LOGO_SRC" alt="" aria-hidden="true" />
             <span class="tree-origin-filter__full-label">Base MapTree</span>
             <span class="tree-origin-filter__short-label">Base</span>
           </v-btn>
@@ -6570,8 +6588,8 @@ export default defineComponent({
             <span class="tree-origin-filter__short-label">Minhas</span>
           </v-btn>
         </v-btn-toggle>
-        <span class="tree-origin-filter__legend" aria-label="M identifica árvores da Base MapTree">
-          <span class="tree-origin-filter__badge" aria-hidden="true">M</span>
+        <span class="tree-origin-filter__legend" aria-label="Logo MapTree identifica árvores da Base MapTree">
+          <img class="tree-origin-filter__badge" :src="BASE_MAPTREE_LOGO_SRC" alt="" aria-hidden="true" />
           <span>= Base MapTree</span>
         </span>
       </div>
@@ -6696,6 +6714,9 @@ export default defineComponent({
         class="quick-tree-guided-tour__popover"
         :class="{ 'quick-tree-guided-tour__popover--panel-header': quickTreeTutorialUsePanelHeader }"
         :style="quickTreeTutorialPopoverStyle"
+        tabindex="0"
+        @wheel.stop
+        @touchmove.stop.passive
       >
         <header class="quick-tree-guided-tour__header">
           <span class="quick-tree-guided-tour__count">
@@ -6723,7 +6744,14 @@ export default defineComponent({
           :style="quickTreeTutorialPlacement.arrowPosition"
           aria-hidden="true"
         />
-        <h2>{{ quickTreeTutorialSteps[quickTreeTutorialStep]?.title }}</h2>
+        <div class="quick-tree-guided-tour__step-heading">
+          <v-icon
+            :icon="quickTreeTutorialSteps[quickTreeTutorialStep]?.icon"
+            size="22"
+            aria-hidden="true"
+          />
+          <h2>{{ quickTreeTutorialSteps[quickTreeTutorialStep]?.title }}</h2>
+        </div>
         <p>{{ quickTreeTutorialSteps[quickTreeTutorialStep]?.detail }}</p>
         <div
           v-if="quickTreeTutorialStep === 0"
@@ -7001,11 +7029,9 @@ export default defineComponent({
                     'species-count-list__item--selected': selectedSpecies === species.name,
                   }"
                 >
-                  <template #prepend
-                    ><span class="species-symbol" aria-hidden="true">{{
-                      speciesIcon(species.name)
-                    }}</span></template
-                  >
+                  <template #prepend>
+                    <img class="species-symbol" :src="speciesMarkerAsset(species.name)" alt="" width="22" height="22" />
+                  </template>
                   <v-list-item-title class="text-body-2">{{ species.name }}</v-list-item-title>
                   <template #append>
                     <v-chip size="x-small" variant="outlined">{{ species.count }}</v-chip>
@@ -7376,9 +7402,13 @@ export default defineComponent({
                 >
                   <template #prepend>
                     <v-avatar size="32" :color="STATUS_CONFIG[tree.status]?.bg || 'green'">
-                      <span class="tree-species-icon" aria-hidden="true">{{
-                        speciesIcon(tree.speciesName)
-                      }}</span>
+                      <img
+                        class="tree-species-icon"
+                        :src="speciesMarkerAsset(tree.speciesName, tree.scientificName)"
+                        alt=""
+                        width="24"
+                        height="24"
+                      />
                     </v-avatar>
                   </template>
 
@@ -7387,7 +7417,7 @@ export default defineComponent({
                   </v-list-item-title>
 
                   <v-list-item-subtitle class="text-caption">
-                    {{ STATUS_CONFIG[tree.status]?.label || tree.status }}
+                    {{ STATUS_CONFIG[tree.status]?.label || treeStatusLabel(tree.status) }}
                     <span v-if="tree.nearPowerLine"> · Risco operacional</span>
                   </v-list-item-subtitle>
                   <span v-if="tree.pruningLabel" class="text-caption text-green-darken-3">
@@ -7490,9 +7520,12 @@ export default defineComponent({
                 block
                 size="small"
                 variant="tonal"
-                class="mb-2"
-                :color="showSoilLayer ? 'brown-darken-2' : undefined"
+                class="soil-layer-toggle mb-2"
+                :class="{ 'soil-layer-toggle--active': showSoilLayer }"
+                :color="showSoilLayer ? 'primary' : undefined"
                 :loading="loadingSoil"
+                :aria-pressed="showSoilLayer"
+                data-testid="soil-layer-config-toggle"
                 :prepend-icon="showSoilLayer ? 'mdi-layers' : 'mdi-layers-outline'"
                 @click="toggleSoilLayer"
               >{{ showSoilLayer ? 'Ocultar camada de solo' : 'Mostrar camada de solo' }}</v-btn>
@@ -7686,8 +7719,8 @@ export default defineComponent({
             :href="googleMapsStreetViewUrl(selectedTree.latitude, selectedTree.longitude)"
             target="_blank"
             rel="noopener noreferrer"
-            aria-label="Abrir Street View perto da árvore em nova guia"
-          ><v-icon>mdi-open-in-new</v-icon><span>Street View</span></v-btn>
+            aria-label="Abrir visualização da rua perto da árvore em nova guia"
+          ><v-icon>mdi-open-in-new</v-icon><span>Visualização da rua</span></v-btn>
         </div>
         <v-alert
           v-if="selectedTree"
@@ -8268,6 +8301,15 @@ export default defineComponent({
   min-width: 0;
 }
 
+.top-search-bar .search-input--centered :deep(.v-field__input) {
+  text-align: center;
+}
+
+.top-search-bar .search-input--centered :deep(.v-field__input input::placeholder) {
+  opacity: 1;
+  text-align: center;
+}
+
 /* ============ BARRA DE FILTRO PRINCIPAL ============ */
 .main-filter-bar {
   position: absolute;
@@ -8577,6 +8619,9 @@ export default defineComponent({
   gap: 12px;
   width: min(620px, calc(100% - 120px));
   min-height: 60px;
+  max-height: min(86px, 24dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 8px 10px 8px 14px;
   transform: translateX(-50%);
   border: 1px solid var(--mt-border);
@@ -8633,9 +8678,8 @@ export default defineComponent({
 
 .map-area-banner__copy strong,
 .map-area-banner__copy > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .map-area-banner__tap-instruction {
@@ -8695,7 +8739,7 @@ export default defineComponent({
 .soil-data-unavailable {
   position: absolute;
   z-index: 1110;
-  top: 198px;
+  top: 222px;
   left: 50%;
   width: min(620px, calc(100% - 120px));
   transform: translateX(-50%);
@@ -8772,19 +8816,42 @@ export default defineComponent({
   width: min(360px, calc(100vw - 24px));
   max-height: calc(100dvh - 24px);
   overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  touch-action: pan-y;
   padding: 16px 18px 6px;
   border: 1px solid var(--mt-border);
   border-radius: 20px;
   background: var(--mt-surface);
   color: var(--mt-forest);
   box-shadow: 0 18px 40px -10px rgb(0 0 0 / 45%), 0 0 0 1px rgb(0 0 0 / 6%);
-  pointer-events: none;
+  pointer-events: auto;
   transition: left 200ms ease, top 200ms ease;
 }
 
 .quick-tree-guided-tour__popover :deep(.v-btn),
 .quick-tree-guided-tour__popover :deep(a) {
   pointer-events: auto;
+}
+
+.quick-tree-guided-tour__step-heading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 12px;
+  text-align: center;
+}
+
+.quick-tree-guided-tour__step-heading :deep(.v-icon) {
+  flex: 0 0 auto;
+  color: var(--mt-green);
+}
+
+.quick-tree-guided-tour__step-heading h2 {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 
 .quick-tree-guided-tour__popover--panel-header {
@@ -8848,7 +8915,7 @@ export default defineComponent({
 .quick-tree-guided-tour__arrow--right { left: 0; }
 
 .quick-tree-guided-tour__popover h2 {
-  margin: 12px 0 0;
+  margin: 0;
   color: var(--mt-forest);
   font-size: 1.19rem;
   font-weight: 800;
@@ -9167,16 +9234,15 @@ export default defineComponent({
 }
 
 .tree-origin-filter__badge {
-  display: inline-flex;
-  width: 14px;
-  height: 14px;
-  align-items: center;
-  justify-content: center;
+  display: block;
+  width: 18px;
+  height: 18px;
+  padding: 1px;
   border: 1px solid #fff;
-  background: #6b217e;
+  border-radius: 2px;
+  background: #c1e328;
   box-shadow: 0 1px 2px rgb(0 0 0 / 32%);
-  color: #fff;
-  font: 800 8px/1 system-ui, sans-serif;
+  object-fit: cover;
 }
 
 .tree-origin-filter__toggle {
@@ -10186,8 +10252,11 @@ export default defineComponent({
 }
 
 .tree-species-icon {
-  font-size: 1.15rem;
-  line-height: 1;
+  width: 28px;
+  height: 28px;
+  padding: 2px;
+  background: var(--mt-surface);
+  border-radius: 50%;
 }
 
 .nest-icon {
@@ -10783,7 +10852,8 @@ export default defineComponent({
   }
 
   .map-navigation-rail__button:hover,
-  .map-navigation-rail__button--active {
+  .map-navigation-rail__button--active,
+  .map-navigation-rail .map-tool-btn--active {
     background: var(--mt-surface-soft);
     color: var(--mt-green);
   }
@@ -11412,6 +11482,27 @@ export default defineComponent({
   border-radius: 10px;
   background: var(--mt-surface);
   color: var(--mt-text-muted);
+}
+
+.soil-layer-toggle {
+  color: var(--mt-ink);
+}
+
+.soil-layer-toggle--active {
+  border: 1px solid color-mix(in srgb, rgb(var(--v-theme-primary)) 70%, var(--mt-border));
+  color: rgb(var(--v-theme-primary));
+}
+
+:deep(.leaflet-tooltip.soil-tooltip) {
+  border: 1px solid var(--mt-border);
+  border-radius: 8px;
+  background: var(--mt-surface-soft);
+  color: var(--mt-ink);
+  font-weight: 700;
+}
+
+:deep(.soil-glass-popup) .leaflet-popup-tip {
+  background: var(--mt-surface);
 }
 
 .soil-layer-count {

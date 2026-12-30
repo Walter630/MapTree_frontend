@@ -11,6 +11,7 @@ import { createVuetify } from 'vuetify'
 import * as components from 'vuetify/components'
 import * as directives from 'vuetify/directives'
 import { VPie } from 'vuetify/labs/VPie'
+import { pt } from 'vuetify/locale'
 import { readThemePreference, resolveVuetifyTheme } from '@/utils/themePreference'
 
 const initialTheme = resolveVuetifyTheme(readThemePreference())
@@ -20,6 +21,29 @@ if (typeof document !== 'undefined')
 export default createVuetify({
   components: { ...components, VPie },
   directives,
+  locale: {
+    locale: 'pt-BR',
+    fallback: 'pt-BR',
+    messages: {
+      'pt-BR': {
+        ...pt,
+        dataTable: { ...pt.dataTable, itemsPerPageText: 'Itens por página:' },
+        dataFooter: {
+          ...pt.dataFooter,
+          itemsPerPageText: 'Itens por página:',
+          itemsPerPageAll: 'Todos',
+          pageText: '{0}–{1} de {2}',
+        },
+        dataIterator: {
+          ...pt.dataIterator,
+          noResultsText: 'Nenhum dado disponível',
+        },
+      },
+    },
+  },
+  date: {
+    locale: { 'pt-BR': 'pt-BR' },
+  },
   theme: {
     defaultTheme: initialTheme,
     variations: {

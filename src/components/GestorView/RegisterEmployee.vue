@@ -49,13 +49,15 @@
           required
         />
 
-        <div class="d-flex flex-wrap justify-end ga-3 mt-2">
+        <div class="invitation-form-actions d-flex flex-wrap justify-end ga-3 mt-2">
           <v-btn variant="outlined" type="button" @click="cancelForm">Cancelar</v-btn>
           <v-btn
             color="green-darken-2"
             type="submit"
             :loading="inviting"
             :disabled="!valid || inviting"
+            :aria-busy="inviting"
+            class="invitation-submit"
             prepend-icon="mdi-email-send-outline"
           >
             Enviar convite
@@ -112,7 +114,8 @@ export default defineComponent({
   methods: {
     async registrar() {
       const normalizedEmail = this.email.trim().toLowerCase()
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail) || this.inviting) {
+      if (this.inviting) return
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
         this.valid = false
         this.feedback = { message: 'Informe um e-mail válido para enviar o convite.', type: 'error' }
         return
@@ -159,5 +162,38 @@ export default defineComponent({
   border: 1px solid var(--mt-border);
   border-radius: 18px;
   background: var(--mt-surface);
+}
+
+.invitation-submit {
+  position: relative;
+  min-width: 190px;
+}
+
+.invitation-submit :deep(.v-btn__content) {
+  position: relative;
+  justify-content: center;
+  width: 100%;
+  padding-inline: 25px;
+  text-align: center;
+}
+
+.invitation-submit :deep(.v-btn__prepend) {
+  position: absolute;
+  left: 0;
+  margin: 0;
+}
+
+@media (max-width: 480px) {
+  .invitation-form-actions {
+    width: 100%;
+  }
+
+  .invitation-form-actions :deep(.v-btn) {
+    flex: 1 1 100%;
+  }
+
+  .invitation-submit {
+    min-width: 0;
+  }
 }
 </style>

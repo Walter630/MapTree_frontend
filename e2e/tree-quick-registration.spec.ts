@@ -27,6 +27,7 @@ interface MapFixtureOptions {
   path?: string
   viewport?: { width: number; height: number }
   boundaryRequestGate?: Promise<void>
+  municipalityName?: string
   showTutorial?: boolean
   treesUnavailable?: boolean
   failBoundsAfterFirst?: boolean
@@ -112,7 +113,7 @@ async function prepareMap(page: Page, options: MapFixtureOptions = {}) {
         status: 200,
         json: {
           name: 'Equipe de campo',
-          municipalityName: 'Município de teste',
+          municipalityName: options.municipalityName ?? 'Município de teste',
           municipalityUf: 'CE',
           municipalityGeometry,
         },
@@ -1575,6 +1576,40 @@ test('tutorial aproxima um ponto distante das árvores carregadas e usa o layout
   expect(popoverWidth).toBeLessThanOrEqual(360)
 })
 
+test('painel do tutorial rola com teclado e roda sem deslocar o mapa', async ({ page }) => {
+  let treePosts = 0
+  page.on('request', (request) => {
+    if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/trees') treePosts += 1
+  })
+  await prepareMap(page, { viewport: { width: 390, height: 844 }, showTutorial: true })
+  const tutorial = page.getByTestId('quick-tree-tutorial')
+  const popover = tutorial.locator('.quick-tree-guided-tour__popover')
+  const map = page.locator('#pruning-map-container')
+  await expect(popover).toBeVisible()
+  await expect(popover.locator('.quick-tree-guided-tour__step-heading')).toContainText(
+    'Vamos praticar: marque o local',
+  )
+  await expect(popover.locator('.quick-tree-guided-tour__step-heading .v-icon')).toBeVisible()
+
+  await popover.evaluate((element) => {
+    element.style.maxHeight = '72px'
+    element.focus()
+  })
+  await expect.poll(() => popover.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(true)
+  const zoomBefore = await map.getAttribute('data-map-zoom')
+  await popover.hover()
+  await page.mouse.wheel(0, 180)
+  await expect.poll(() => popover.evaluate((element) => element.scrollTop)).toBeGreaterThan(0)
+  await expect(map).toHaveAttribute('data-map-zoom', zoomBefore ?? '')
+
+  await page.keyboard.press('End')
+  await expect(tutorial.getByRole('button', { name: 'Pular tutorial' })).toBeVisible()
+  await tutorial.getByRole('button', { name: 'Pular tutorial' }).focus()
+  await page.keyboard.press('Enter')
+  await expect(tutorial).toBeHidden()
+  expect(treePosts).toBe(0)
+})
+
 test('análise da árvore destaca o nome comum e identifica a espécie científica', async ({ page }) => {
   await prepareMap(page, {
     viewport: { width: 1440, height: 900 },
@@ -2276,6 +2311,8 @@ test('legenda de solo fica no menu e explica quando não há dados mapeados', as
   })
   await prepareMap(page, { viewport: { width: 1440, height: 900 }, path: '/manager/map' })
   await page.getByRole('button', { name: 'Camada de solo' }).click()
+  await expect(page.getByTestId('soil-layer-toggle')).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.getByTestId('soil-layer-toggle')).toHaveClass(/map-tool-btn--active/)
 
   const panel = page.getByTestId('map-sidebar')
   const soilLegend = page.getByTestId('soil-layer-legend')
@@ -2286,6 +2323,77 @@ test('legenda de solo fica no menu e explica quando não há dados mapeados', as
   await expect.poll(() => soilRequests.length).toBe(1)
   await page.getByTestId('map-sidebar-close').click()
   await expect(panel).toHaveCount(0)
+})
+
+test('busca e faixa da área mantêm alinhamento, texto rolável e ações acessíveis em larguras críticas', async ({ page }) => {
+  await prepareMap(page, {
+    viewport: { width: 390, height: 844 },
+    path: '/manager/map',
+    municipalityName: 'Limoeiro do Norte com um nome ampliado para verificar a quebra de linha',
+  })
+
+  const search = page.getByTestId('map-address-search')
+  const banner = page.getByTestId('map-area-banner')
+  await expect(search).toBeVisible()
+  await expect(banner).toContainText('Limoeiro do Norte')
+  await expect(page.getByTestId('quick-tree-view-area')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Como cadastrar' })).toBeVisible()
+  await expect(search.locator('input')).toHaveCSS('text-align', 'center')
+
+  for (const width of [390, 768, 1280]) {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
+    await expect(search).toBeVisible()
+    await expect(banner).toBeVisible()
+    const searchBox = await search.boundingBox()
+    const bannerBox = await banner.boundingBox()
+    expect(searchBox).not.toBeNull()
+    expect(bannerBox).not.toBeNull()
+    expect((searchBox as NonNullable<typeof searchBox>).x).toBeGreaterThanOrEqual(0)
+    expect((searchBox as NonNullable<typeof searchBox>).x + (searchBox as NonNullable<typeof searchBox>).width)
+      .toBeLessThanOrEqual(width)
+    expect((bannerBox as NonNullable<typeof bannerBox>).x).toBeGreaterThanOrEqual(0)
+    expect((bannerBox as NonNullable<typeof bannerBox>).x + (bannerBox as NonNullable<typeof bannerBox>).width)
+      .toBeLessThanOrEqual(width)
+    expect((bannerBox as NonNullable<typeof bannerBox>).height).toBeLessThanOrEqual(88)
+  }
+})
+
+test('ferramentas do mapa anunciam estado e exibem um único tooltip acessível nos dois temas', async ({ page }) => {
+  await prepareMap(page, { viewport: { width: 1280, height: 900 }, path: '/manager/map' })
+  const controls = [
+    ['Minha localização', 'Minha localização'],
+    ['Definir minha posição', 'Definir minha posição'],
+    ['Camada de solo', 'Camada de solo'],
+    ['Expandir mapa', 'Expandir mapa'],
+  ] as const
+
+  for (const [name, tooltip] of controls) {
+    const control = page.getByTestId(name === 'Definir minha posição'
+      ? 'define-position-toggle'
+      : name === 'Camada de solo'
+        ? 'soil-layer-toggle'
+        : 'map-navigation-tools').getByRole('button', { name })
+    await expect(control).toBeVisible()
+    await expect(control).not.toHaveAttribute('title', /.+/)
+    await control.focus()
+    await control.hover()
+    await expect(page.locator('.v-tooltip > .v-overlay__content:visible')).toHaveCount(1)
+    await expect(page.locator('.v-tooltip > .v-overlay__content:visible')).toContainText(tooltip)
+  }
+
+  const definePosition = page.getByTestId('define-position-toggle')
+  await definePosition.click()
+  await expect(definePosition).toHaveAttribute('aria-pressed', 'true')
+  await expect(definePosition).toHaveClass(/map-tool-btn--active/)
+  await page.getByRole('button', { name: 'Ativar tema escuro' }).click()
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+  await definePosition.focus()
+  await expect(page.locator('.v-tooltip > .v-overlay__content:visible')).toHaveCount(1)
+  const tooltipColors = await page.locator('.v-tooltip > .v-overlay__content:visible').evaluate((element) => ({
+    foreground: getComputedStyle(element).color,
+    background: getComputedStyle(element).backgroundColor,
+  }))
+  expect(tooltipColors.foreground).not.toBe(tooltipColors.background)
 })
 
 test('funcionário não vê nem solicita a camada de solo no mapa', async ({ page }) => {

@@ -197,10 +197,12 @@
 }
 
 /* Menus e tooltips são teletransportados para fora do tema local do componente. */
-:root[data-theme='dark'] .v-overlay-container .v-tooltip > .v-overlay__content {
+.v-overlay-container .v-tooltip > .v-overlay__content {
   border: 1px solid var(--mt-border);
   background: var(--mt-surface-soft) !important;
   color: var(--mt-ink) !important;
+  overflow-wrap: anywhere;
+  box-shadow: 0 4px 16px rgb(0 0 0 / 20%);
 }
 :root[data-theme='dark'] .v-overlay-container .v-menu > .v-overlay__content,
 :root[data-theme='dark'] .v-overlay-container .v-menu .v-card {

@@ -106,6 +106,70 @@ describe('ManagerTreesPage', () => {
     }))
   })
 
+  it('mostra falha do histórico removido e permite repetir somente a consulta', async () => {
+    let historyRequests = 0
+    mocks.get.mockImplementation((path: string) =>
+      path === '/tree-governance/removed'
+        ? (++historyRequests === 1
+            ? Promise.reject({ response: { status: 503 } })
+            : Promise.resolve({ data: { localRemovals: [] } }))
+        : Promise.resolve(listResponse),
+    )
+    const wrapper = mountPage()
+    await flushPromises()
+
+    await buttonByName(wrapper, 'Base MapTree').trigger('click')
+    await flushPromises()
+    await buttonByName(wrapper, 'Histórico de remoções locais').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('[aria-label="Histórico de remoções locais"]').get('[role="alert"]').text()).toContain(
+      'Não foi possível carregar o histórico municipal.',
+    )
+    expect(mocks.post).not.toHaveBeenCalled()
+
+    await buttonByName(wrapper, 'Tentar novamente').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('[aria-label="Histórico de remoções locais"]').text()).toContain(
+      'Nenhuma remoção local registrada.',
+    )
+    expect(historyRequests).toBe(2)
+  })
+
+  it('preserva sucesso da restauração quando uma atualização posterior do histórico falha', async () => {
+    const entry = {
+      id: 'removal-1',
+      reason: 'Cadastro duplicado',
+      createdAt: '2026-12-02T12:00:00.000Z',
+      snapshot: { treeId: 'tree-101', species: { commonName: 'Ipê-amarelo' } },
+    }
+    let historyRequests = 0
+    mocks.get.mockImplementation((path: string) => {
+      if (path === '/tree-governance/removed') {
+        historyRequests += 1
+        if (historyRequests > 1) return Promise.reject({ response: { status: 503 } })
+        return Promise.resolve({ data: { localRemovals: [entry] } })
+      }
+      return Promise.resolve(listResponse)
+    })
+    mocks.post.mockResolvedValue({ data: {} })
+    const wrapper = mountPage()
+    await flushPromises()
+    await buttonByName(wrapper, 'Base MapTree').trigger('click')
+    await flushPromises()
+    await buttonByName(wrapper, 'Histórico de remoções locais').trigger('click')
+    await flushPromises()
+    await buttonByName(wrapper, 'Restaurar para a empresa').trigger('click')
+    await flushPromises()
+
+    expect(mocks.post).toHaveBeenCalledWith('/tree-governance/removals/removal-1/restore')
+    expect(wrapper.text()).toContain('Árvore restaurada para a visibilidade da empresa.')
+    expect(wrapper.get('[aria-label="Histórico de remoções locais"]').get('[role="alert"]').text()).toContain(
+      'Não foi possível carregar o histórico municipal.',
+    )
+    expect(mocks.post).toHaveBeenCalledTimes(1)
+  })
+
   it('permite corrigir nome e espécie apenas da árvore cadastrada pelo gestor', async () => {
     const wrapper = mountPage()
     await flushPromises()

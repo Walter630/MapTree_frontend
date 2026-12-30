@@ -61,6 +61,8 @@ const locationSaving = ref(false)
 const locationError = ref('')
 const historyOpen = ref(false)
 const historyLoading = ref(false)
+const historyError = ref('')
+const historyRestoringId = ref<string | null>(null)
 const historyEntries = ref<Array<{ id: string; reason: string; createdAt: string | Date; restoredAt?: string | Date | null; tree?: ManagedTreeRecord; snapshot?: { treeId?: string; species?: { commonName?: string }; latitude?: number; longitude?: number } }>>([])
 type LegacyReviewEntry = { treeId: string; status: string; suggestedCode?: string | null; matchedCodes: string[]; tree: ManagedTreeRecord & { createdBy?: { id: string; name?: string; email?: string; role: string } | null; organization?: { id: string; name: string } | null } }
 const legacyReviewEntries = ref<LegacyReviewEntry[]>([])
@@ -313,31 +315,42 @@ async function restoreBaseTree(tree: ManagedTreeRecord) {
 }
 
 async function toggleLocalHistory() {
-  historyOpen.value = !historyOpen.value
-  if (!historyOpen.value || scope.value !== 'MAPTREE') return
+  if (historyOpen.value) {
+    historyOpen.value = false
+    return
+  }
+  if (scope.value !== 'MAPTREE') return
+  historyOpen.value = true
+  await loadLocalHistory()
+}
+
+async function loadLocalHistory() {
+  if (scope.value !== 'MAPTREE' || isAdmin.value) return
   historyLoading.value = true
+  historyError.value = ''
   try {
     const { data } = await apiConnect.get<{ localRemovals: typeof historyEntries.value }>('/tree-governance/removed')
-    historyEntries.value = data.localRemovals
+    historyEntries.value = Array.isArray(data.localRemovals) ? data.localRemovals : []
   } catch (error) {
-    errorMessage.value = apiMessage(error, 'Não foi possível carregar o histórico municipal.')
+    historyError.value = apiMessage(error, 'Não foi possível carregar o histórico municipal.')
   } finally {
     historyLoading.value = false
   }
 }
 
 async function restoreLocalRemoval(removalId: string) {
+  if (historyRestoringId.value) return
+  historyError.value = ''
+  historyRestoringId.value = removalId
   try {
     await apiConnect.post(`/tree-governance/removals/${encodeURIComponent(removalId)}/restore`)
     successMessage.value = 'Árvore restaurada para a visibilidade da empresa.'
     await load()
-    historyLoading.value = true
-    const { data } = await apiConnect.get<{ localRemovals: typeof historyEntries.value }>('/tree-governance/removed')
-    historyEntries.value = data.localRemovals
-    historyLoading.value = false
+    await loadLocalHistory()
   } catch (error) {
-    historyLoading.value = false
-    errorMessage.value = apiMessage(error, 'Não foi possível restaurar esta árvore.')
+    historyError.value = apiMessage(error, 'Não foi possível restaurar esta árvore.')
+  } finally {
+    historyRestoringId.value = null
   }
 }
 
@@ -629,11 +642,15 @@ onBeforeUnmount(() => {
         <section v-if="historyOpen && scope === 'MAPTREE' && !isAdmin" class="tw:mt-6 tw:rounded-xl tw:border tw:border-mt-border tw:bg-mt-surface-soft tw:p-4" aria-label="Histórico de remoções locais">
           <h2 class="tw:font-semibold tw:text-mt-forest">Árvores removidas da visibilidade da empresa</h2>
           <p v-if="historyLoading" class="tw:mt-3 tw:text-sm tw:text-mt-text-muted" role="status">Carregando histórico…</p>
+          <div v-else-if="historyError" class="history-error tw:mt-3 tw:flex tw:flex-wrap tw:items-center tw:gap-3 tw:text-sm" role="alert">
+            <span>{{ historyError }}</span>
+            <button type="button" class="inventory-action tw:min-h-10 tw:rounded-lg tw:px-3 tw:font-semibold" :disabled="historyLoading" @click="loadLocalHistory">Tentar novamente</button>
+          </div>
           <p v-else-if="!historyEntries.length" class="tw:mt-3 tw:text-sm tw:text-mt-text-muted">Nenhuma remoção local registrada.</p>
           <ul v-else class="tw:mt-3 tw:divide-y tw:divide-mt-border">
             <li v-for="entry in historyEntries" :key="entry.id" class="tw:flex tw:flex-wrap tw:items-center tw:justify-between tw:gap-3 tw:py-3">
               <div><p class="tw:text-sm tw:font-semibold tw:text-mt-ink">{{ entry.tree?.species?.commonName || entry.snapshot?.species?.commonName || 'Árvore' }} · #{{ entry.tree?.id || entry.snapshot?.treeId || '—' }}</p><p class="tw:mt-1 tw:text-xs tw:text-mt-text-muted">{{ entry.reason }} · {{ new Date(entry.createdAt).toLocaleDateString('pt-BR') }}<span v-if="entry.restoredAt"> · restaurada em {{ new Date(entry.restoredAt).toLocaleDateString('pt-BR') }}</span></p></div>
-              <button v-if="!entry.restoredAt" type="button" class="restore-action tw:min-h-10 tw:rounded-lg tw:px-3 tw:text-sm tw:font-semibold" @click="restoreLocalRemoval(entry.id)">Restaurar para a empresa</button>
+              <button v-if="!entry.restoredAt" type="button" class="restore-action tw:min-h-10 tw:rounded-lg tw:px-3 tw:text-sm tw:font-semibold" :disabled="historyRestoringId !== null" @click="restoreLocalRemoval(entry.id)">{{ historyRestoringId === entry.id ? 'Restaurando…' : 'Restaurar para a empresa' }}</button>
             </li>
           </ul>
         </section>
@@ -791,6 +808,14 @@ onBeforeUnmount(() => {
 .archive-label,
 .archive-action {
   color: var(--mt-status-error);
+}
+
+.history-error {
+  border: 1px solid color-mix(in srgb, var(--mt-status-error) 42%, var(--mt-border));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--mt-status-error) 10%, var(--mt-surface));
+  color: var(--mt-status-error);
+  padding: 10px 12px;
 }
 
 .inventory-tag {

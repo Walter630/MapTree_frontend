@@ -288,7 +288,7 @@ onMounted(load)
 </script>
 
 <template>
-  <main class="tw:min-h-full tw:bg-slate-50 tw:px-4 tw:py-8 tw:text-slate-900 tw:sm:px-6">
+  <main class="municipality-settings-page tw:min-h-full tw:bg-slate-50 tw:px-4 tw:py-8 tw:text-slate-900 tw:sm:px-6">
     <section class="tw:mx-auto tw:max-w-5xl">
       <header class="tw:mb-7">
         <p class="tw:text-sm tw:font-semibold tw:uppercase tw:tracking-wide tw:text-emerald-800">Configuração da empresa</p>
@@ -375,7 +375,7 @@ onMounted(load)
 
             <div class="tw:mt-5 tw:flex tw:min-h-56 tw:items-center tw:justify-center tw:rounded-xl tw:bg-emerald-50 tw:p-4">
               <svg v-if="svgPaths.length" viewBox="0 0 100 100" class="tw:h-52 tw:w-full tw:max-w-sm" role="img" :aria-label="`Forma do limite municipal de ${selectedMunicipality?.nome || organization.municipalityName || 'município selecionado'}`">
-                <path v-for="(path, index) in svgPaths" :key="index" :d="path" fill="#a3e635" fill-opacity="0.7" stroke="#166534" stroke-width="0.7" fill-rule="evenodd" />
+                  <path v-for="(path, index) in svgPaths" :key="index" class="municipality-settings-page__boundary" :d="path" fill="#a3e635" fill-opacity="0.7" stroke="#166534" stroke-width="0.7" fill-rule="evenodd" />
               </svg>
               <p v-else class="tw:max-w-xs tw:text-center tw:text-sm tw:leading-6 tw:text-slate-600">Selecione o município e consulte o limite oficial para visualizar o polígono aqui.</p>
             </div>
@@ -392,3 +392,93 @@ onMounted(load)
     </section>
   </main>
 </template>
+
+<style scoped>
+.municipality-settings-page {
+  background: var(--mt-canvas);
+  color: var(--mt-ink);
+}
+
+.municipality-settings-page :deep([class~="tw:bg-slate-50"]),
+.municipality-settings-page :deep([class~="tw:bg-white"]) {
+  background-color: var(--mt-surface) !important;
+}
+
+.municipality-settings-page :deep([class~="tw:bg-emerald-50"]) {
+  background-color: var(--mt-surface-soft) !important;
+}
+
+.municipality-settings-page :deep([class~="tw:bg-slate-100"]) {
+  background-color: var(--mt-surface-soft) !important;
+}
+
+.municipality-settings-page :deep([class~="tw:border-slate-200"]),
+.municipality-settings-page :deep([class~="tw:border-slate-300"]) {
+  border-color: var(--mt-border) !important;
+}
+
+.municipality-settings-page :deep([class~="tw:text-slate-900"]),
+.municipality-settings-page :deep([class~="tw:text-slate-600"]),
+.municipality-settings-page :deep([class~="tw:text-slate-500"]) {
+  color: var(--mt-text-muted) !important;
+}
+
+.municipality-settings-page :deep([class~="tw:text-slate-900"]) {
+  color: var(--mt-ink) !important;
+}
+
+.municipality-settings-page :deep([class~="tw:text-emerald-800"]),
+.municipality-settings-page :deep([class~="tw:text-emerald-900"]) {
+  color: rgb(var(--v-theme-primary)) !important;
+}
+
+.municipality-settings-page :deep([class~="tw:text-red-800"]) {
+  color: var(--mt-ink) !important;
+}
+
+.municipality-settings-page :deep([class~="tw:bg-red-50"]) {
+  background: color-mix(in srgb, rgb(var(--v-theme-error)) 12%, var(--mt-surface)) !important;
+}
+
+.municipality-settings-page :deep([class~="tw:border-red-200"]) {
+  border-color: rgb(var(--v-theme-error)) !important;
+}
+
+.municipality-settings-page :deep([class~="tw:bg-amber-50"]) {
+  background: color-mix(in srgb, rgb(var(--v-theme-warning)) 14%, var(--mt-surface)) !important;
+}
+
+.municipality-settings-page :deep([class~="tw:border-amber-300"]) {
+  border-color: rgb(var(--v-theme-warning)) !important;
+}
+
+.municipality-settings-page :deep([class~="tw:text-amber-950"]) {
+  color: var(--mt-ink) !important;
+}
+
+.municipality-settings-page :deep([class~="tw:bg-emerald-800"]) {
+  background-color: rgb(var(--v-theme-success)) !important;
+}
+
+.municipality-settings-page :deep([class~="tw:bg-emerald-50"]),
+.municipality-settings-page :deep([class~="tw:border-emerald-200"]) {
+  border-color: color-mix(in srgb, rgb(var(--v-theme-success)) 55%, var(--mt-border)) !important;
+}
+
+.municipality-settings-page :deep(select) {
+  background-color: var(--mt-surface) !important;
+  color: var(--mt-ink) !important;
+  border-color: var(--mt-border) !important;
+}
+
+.municipality-settings-page :deep(select:disabled) {
+  background-color: var(--mt-surface-soft) !important;
+  color: var(--mt-text-muted) !important;
+}
+
+.municipality-settings-page__boundary {
+  fill: rgb(var(--v-theme-success)) !important;
+  fill-opacity: 0.55;
+  stroke: rgb(var(--v-theme-on-surface)) !important;
+}
+</style>
