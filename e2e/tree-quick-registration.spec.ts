@@ -913,11 +913,13 @@ test('repete uma vez bounds com os novos limites após movimento durante a respo
   }
   const fixture = await prepareMap(page, {
     role: 'MANAGER',
-    path: '/manager/map',
+    path: '/manager/map?treeMapLat=-5.18&treeMapLng=-38.12&treeMapZoom=17',
     viewport: { width: 1280, height: 900 },
     loadedTrees: [baseTree],
   })
   await fixture.waitForInitialBounds()
+  const marker = page.getByRole('button', { name: /identificação base-tree/i })
+  await expect(marker).toHaveCount(1)
   let releaseBounds!: () => void
   let signalHeldRequest!: () => void
   const heldBounds = new Promise<void>((resolve) => { releaseBounds = resolve })
@@ -966,7 +968,7 @@ test('repete uma vez bounds com os novos limites após movimento durante a respo
   await expect.poll(() => revalidationBoundsQueries.length).toBe(2)
   expect(revalidationBoundsQueries).toHaveLength(2)
   expect(revalidationBoundsQueries[1]).not.toBe(revalidationBoundsQueries[0])
-  await expect(page.getByRole('button', { name: /identificação base-tree/i })).toHaveCount(1)
+  await expect(marker).toHaveCount(1)
 })
 
 test('estados de carregamento do limite e catálogo vazio ficam claros', async ({ page }) => {
