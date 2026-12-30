@@ -90,6 +90,8 @@
                 <v-chip
                   :color="notificacao.prioridadeCor"
                   size="x-small"
+                  variant="flat"
+                  data-testid="notification-priority"
                   class="mb-2 font-weight-bold"
                 >
                   {{ notificacao.prioridade }}
@@ -180,6 +182,62 @@ export default defineComponent({
   },
 
   methods: {
+    getSessionToken(): string | null {
+      return typeof window === 'undefined' ? null : window.localStorage.getItem('accessToken')
+    },
+
+    isCurrentSession(sessionToken: string | null): boolean {
+      return this.getSessionToken() === sessionToken
+    },
+
+    clearNotifications() {
+      this.notificacoes = []
+      this.hiddenNotifications = []
+    },
+
+    getApiErrorStatus(error: unknown): number | undefined {
+      if (!error || typeof error !== 'object') return undefined
+      const status = (error as { response?: { status?: unknown } }).response?.status
+      return typeof status === 'number' ? status : undefined
+    },
+
+    applyNotificationResponse(data: ManagerNotificationsResponse) {
+      this.notificacoes = Array.isArray(data.visible) ? data.visible : []
+      this.hiddenNotifications = Array.isArray(data.hidden) ? data.hidden : []
+    },
+
+    async readNotifications(sessionToken: string | null): Promise<boolean> {
+      const { data } = await this.$api.get<ManagerNotificationsResponse>('/manager/notifications')
+      if (!this.isCurrentSession(sessionToken)) {
+        this.clearNotifications()
+        this.errorMessage = 'A sessão ou empresa mudou. Atualize a página para consultar os avisos atuais.'
+        return false
+      }
+      this.applyNotificationResponse(data)
+      return true
+    },
+
+    async refreshAfterPreferenceChange(sessionToken: string | null, patchWasAccepted = true): Promise<void> {
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          await this.readNotifications(sessionToken)
+          return
+        } catch (error) {
+          const status = this.getApiErrorStatus(error)
+          if (!this.isCurrentSession(sessionToken) || status === 401 || status === 403) {
+            this.clearNotifications()
+            this.errorMessage = 'Seu acesso às notificações mudou. Atualize a página para consultar os avisos atuais.'
+            return
+          }
+          if (attempt === 1) {
+            this.errorMessage = patchWasAccepted
+              ? 'A alteração foi salva, mas não foi possível atualizar as notificações. Tente recarregar.'
+              : 'A notificação não está mais disponível e a lista não pôde ser atualizada. Tente recarregar.'
+          }
+        }
+      }
+    },
+
     prioColor(prioridade: string): string {
       const map: Record<string, string> = {
         ALTA: 'rgb(var(--v-theme-error))',
@@ -234,14 +292,19 @@ export default defineComponent({
 
     async fetchAllData() {
       if (this.loading) return
+      const sessionToken = this.getSessionToken()
       this.loading = true
       this.errorMessage = ''
       try {
-        const { data } = await this.$api.get<ManagerNotificationsResponse>('/manager/notifications')
-        this.notificacoes = Array.isArray(data.visible) ? data.visible : []
-        this.hiddenNotifications = Array.isArray(data.hidden) ? data.hidden : []
-      } catch {
-        this.errorMessage = 'Não foi possível carregar as notificações. Tente novamente.'
+        await this.readNotifications(sessionToken)
+      } catch (error) {
+        const status = this.getApiErrorStatus(error)
+        if (!this.isCurrentSession(sessionToken) || status === 401 || status === 403) {
+          this.clearNotifications()
+          this.errorMessage = 'Seu acesso às notificações mudou. Atualize a página para consultar os avisos atuais.'
+        } else {
+          this.errorMessage = 'Não foi possível carregar as notificações. Tente novamente.'
+        }
       } finally {
         this.loading = false
       }
@@ -249,18 +312,29 @@ export default defineComponent({
 
     async markAsRead(id: string) {
       if (!id || this.pendingNotificationActions.includes(id)) return
-      const notification = this.notificacoes.find((item) => item.id === id)
-      if (!notification) return
+      if (!this.notificacoes.some((item) => item.id === id)) return
+      const sessionToken = this.getSessionToken()
       this.pendingNotificationActions.push(id)
       this.errorMessage = ''
       try {
         await this.$api.patch(`/manager/notifications/${encodeURIComponent(id)}`, { hidden: true })
-        this.notificacoes = this.notificacoes.filter((item) => item.id !== id)
-        if (!this.hiddenNotifications.some((item) => item.id === id)) {
-          this.hiddenNotifications = [notification, ...this.hiddenNotifications]
+        if (!this.isCurrentSession(sessionToken)) {
+          this.clearNotifications()
+          this.errorMessage = 'A sessão ou empresa mudou. Atualize a página para consultar os avisos atuais.'
+          return
         }
-      } catch {
-        this.errorMessage = 'Não foi possível ocultar a notificação. Ela continua disponível para tentar novamente.'
+        await this.refreshAfterPreferenceChange(sessionToken)
+      } catch (error) {
+        const status = this.getApiErrorStatus(error)
+        if (!this.isCurrentSession(sessionToken) || status === 401 || status === 403) {
+          this.clearNotifications()
+          this.errorMessage = 'Seu acesso às notificações mudou. Atualize a página para consultar os avisos atuais.'
+        } else if (status === 404) {
+          this.clearNotifications()
+          await this.refreshAfterPreferenceChange(sessionToken, false)
+        } else {
+          this.errorMessage = 'Não foi possível ocultar a notificação. Ela continua disponível para tentar novamente.'
+        }
       } finally {
         this.pendingNotificationActions = this.pendingNotificationActions.filter((item) => item !== id)
       }
@@ -268,18 +342,29 @@ export default defineComponent({
 
     async restoreNotification(id: string) {
       if (!id || this.pendingNotificationActions.includes(id)) return
-      const notification = this.hiddenNotifications.find((item) => item.id === id)
-      if (!notification) return
+      if (!this.hiddenNotifications.some((item) => item.id === id)) return
+      const sessionToken = this.getSessionToken()
       this.pendingNotificationActions.push(id)
       this.errorMessage = ''
       try {
         await this.$api.patch(`/manager/notifications/${encodeURIComponent(id)}`, { hidden: false })
-        this.hiddenNotifications = this.hiddenNotifications.filter((item) => item.id !== id)
-        if (!this.notificacoes.some((item) => item.id === id)) {
-          this.notificacoes = [notification, ...this.notificacoes]
+        if (!this.isCurrentSession(sessionToken)) {
+          this.clearNotifications()
+          this.errorMessage = 'A sessão ou empresa mudou. Atualize a página para consultar os avisos atuais.'
+          return
         }
-      } catch {
-        this.errorMessage = 'Não foi possível restaurar a notificação. Ela continua em Ocultas para tentar novamente.'
+        await this.refreshAfterPreferenceChange(sessionToken)
+      } catch (error) {
+        const status = this.getApiErrorStatus(error)
+        if (!this.isCurrentSession(sessionToken) || status === 401 || status === 403) {
+          this.clearNotifications()
+          this.errorMessage = 'Seu acesso às notificações mudou. Atualize a página para consultar os avisos atuais.'
+        } else if (status === 404) {
+          this.clearNotifications()
+          await this.refreshAfterPreferenceChange(sessionToken, false)
+        } else {
+          this.errorMessage = 'Não foi possível restaurar a notificação. Ela continua em Ocultas para tentar novamente.'
+        }
       } finally {
         this.pendingNotificationActions = this.pendingNotificationActions.filter((item) => item !== id)
       }
@@ -376,7 +461,7 @@ export default defineComponent({
   min-width: 0;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px 8px;
+  gap: 4px 12px;
 }
 
 .notification-title {
