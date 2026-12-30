@@ -85,14 +85,20 @@ for (const theme of ['light', 'dark'] as const) {
 
     await page.goto('/manager/municipality')
     await expect(page.getByRole('heading', { name: 'Município e limite oficial' })).toBeVisible()
-    const preview = page.getByRole('region', { name: 'Prévia do limite municipal' })
+    const preview = page.getByRole('complementary', { name: 'Prévia do limite municipal' })
     await expect(preview.locator('.municipality-settings-page__boundary')).toBeVisible()
 
     const contrastRatio = await page.evaluate(() => {
       const luminance = (color: string) => {
-        const values = color.match(/[\d.]+/g)?.slice(0, 3).map(Number)
-        if (!values || values.length < 3) throw new Error(`Cor inválida: ${color}`)
-        const channels = values.map((value) => {
+        if (!CSS.supports('color', color)) throw new Error(`Cor inválida: ${color}`)
+        const canvas = document.createElement('canvas')
+        canvas.width = 1
+        canvas.height = 1
+        const context = canvas.getContext('2d', { willReadFrequently: true })
+        if (!context) throw new Error('Canvas indisponível para converter a cor computada.')
+        context.fillStyle = color
+        context.fillRect(0, 0, 1, 1)
+        const channels = Array.from(context.getImageData(0, 0, 1, 1).data).slice(0, 3).map((value) => {
           const normalized = value / 255
           return normalized <= 0.04045 ? normalized / 12.92 : ((normalized + 0.055) / 1.055) ** 2.4
         })
@@ -104,13 +110,16 @@ for (const theme of ['light', 'dark'] as const) {
       }
       const page = document.querySelector<HTMLElement>('.municipality-settings-page')!
       const field = page.querySelector<HTMLSelectElement>('#municipality-uf')!
+      const fieldStyle = getComputedStyle(field)
       return {
         page: ratio(getComputedStyle(page).color, getComputedStyle(page).backgroundColor),
-        field: ratio(getComputedStyle(field).color, getComputedStyle(field).backgroundColor),
+        field: ratio(fieldStyle.color, fieldStyle.backgroundColor),
+        fieldColors: { foreground: fieldStyle.color, background: fieldStyle.backgroundColor },
       }
     })
     expect(contrastRatio.page).toBeGreaterThanOrEqual(4.5)
-    expect(contrastRatio.field).toBeGreaterThanOrEqual(4.5)
+    expect(contrastRatio.field, `Contraste do campo UF: ${JSON.stringify(contrastRatio.fieldColors)}`)
+      .toBeGreaterThanOrEqual(4.5)
 
     await page.getByLabel('Município').selectOption('2304401')
     await page.getByRole('button', { name: 'Pré-visualizar limite oficial' }).click()

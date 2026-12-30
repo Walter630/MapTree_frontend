@@ -288,28 +288,28 @@ onMounted(load)
 </script>
 
 <template>
-  <main class="municipality-settings-page tw:min-h-full tw:bg-slate-50 tw:px-4 tw:py-8 tw:text-slate-900 tw:sm:px-6">
+  <main class="municipality-settings-page tw:min-h-full tw:bg-mt-canvas tw:px-4 tw:py-8 tw:text-mt-ink tw:sm:px-6">
     <section class="tw:mx-auto tw:max-w-5xl">
       <header class="tw:mb-7">
-        <p class="tw:text-sm tw:font-semibold tw:uppercase tw:tracking-wide tw:text-emerald-800">Configuração da empresa</p>
+        <p class="tw:text-sm tw:font-semibold tw:uppercase tw:tracking-wide tw:text-mt-teal">Configuração da empresa</p>
         <h1 class="tw:mt-1 tw:text-2xl tw:font-bold tw:sm:text-3xl">Município e limite oficial</h1>
-        <p class="tw:mt-2 tw:max-w-3xl tw:text-sm tw:leading-6 tw:text-slate-600">
+        <p class="tw:mt-2 tw:max-w-3xl tw:text-sm tw:leading-6 tw:text-mt-text-muted">
           Selecione o município da sua empresa e confira o limite oficial do IBGE. Esse limite define a área das consultas geográficas do MapTree.
         </p>
       </header>
 
-      <div v-if="loading" class="tw:rounded-2xl tw:border tw:border-slate-200 tw:bg-white tw:p-6 tw:text-sm tw:text-slate-600" role="status">
+      <div v-if="loading" class="tw:rounded-2xl tw:border tw:border-mt-border tw:bg-mt-surface tw:p-6 tw:text-sm tw:text-mt-text-muted" role="status">
         Carregando empresa e configuração municipal…
       </div>
 
       <div v-else class="tw:space-y-5">
-        <p v-if="errorMessage" class="tw:rounded-xl tw:border tw:border-red-200 tw:bg-red-50 tw:p-4 tw:text-sm tw:text-red-800" role="alert">{{ errorMessage }}</p>
-        <p v-if="successMessage" class="tw:rounded-xl tw:border tw:border-emerald-200 tw:bg-emerald-50 tw:p-4 tw:text-sm tw:text-emerald-900" role="status" aria-live="polite">{{ successMessage }}</p>
+        <p v-if="errorMessage" class="tw:rounded-xl tw:border tw:border-mt-border tw:bg-mt-surface-soft tw:p-4 tw:text-sm tw:text-mt-ink" role="alert">{{ errorMessage }}</p>
+        <p v-if="successMessage" class="tw:rounded-xl tw:border tw:border-mt-border tw:bg-mt-surface-soft tw:p-4 tw:text-sm tw:text-mt-green" role="status" aria-live="polite">{{ successMessage }}</p>
 
         <section v-if="organization" class="tw:grid tw:gap-5 tw:lg:grid-cols-[minmax(0,1fr)_minmax(18rem,0.8fr)]">
-          <div class="tw:rounded-2xl tw:border tw:border-slate-200 tw:bg-white tw:p-5 tw:shadow-sm tw:sm:p-7">
+          <div class="tw:rounded-2xl tw:border tw:border-mt-border tw:bg-mt-surface tw:p-5 tw:shadow-sm tw:sm:p-7">
             <h2 class="tw:text-lg tw:font-semibold">Empresa</h2>
-            <p class="tw:mt-1 tw:text-sm tw:text-slate-600">{{ organization.name }}</p>
+            <p class="tw:mt-1 tw:text-sm tw:text-mt-text-muted">{{ organization.name }}</p>
 
             <div class="tw:mt-6 tw:space-y-4">
               <label for="municipality-uf" class="tw:block tw:text-sm tw:font-semibold">Estado (UF)</label>
@@ -317,7 +317,7 @@ onMounted(load)
                 id="municipality-uf"
                 v-model="selectedUf"
                 :disabled="selectorsLocked"
-                class="tw:-mt-2 tw:min-h-12 tw:w-full tw:rounded-lg tw:border tw:border-slate-300 tw:bg-white tw:px-3 tw:text-base tw:outline-none tw:focus:border-emerald-700 tw:focus:ring-2 tw:focus:ring-emerald-700/20"
+                class="tw:-mt-2 tw:min-h-12 tw:w-full tw:rounded-lg tw:border tw:border-mt-border tw:bg-mt-surface tw:px-3 tw:text-base tw:outline-none tw:focus:border-emerald-700 tw:focus:ring-2 tw:focus:ring-emerald-700/20"
                 @change="onUfChange"
               >
                 <option value="" disabled>Selecione um estado</option>
@@ -329,7 +329,7 @@ onMounted(load)
                 id="municipality-city"
                 v-model="selectedCode"
                 :disabled="selectorsLocked || !selectedUf || !municipalityOptions.length"
-                class="tw:-mt-2 tw:min-h-12 tw:w-full tw:rounded-lg tw:border tw:border-slate-300 tw:bg-white tw:px-3 tw:text-base tw:outline-none tw:focus:border-emerald-700 tw:focus:ring-2 tw:focus:ring-emerald-700/20 tw:disabled:bg-slate-100 tw:disabled:text-slate-500"
+                class="tw:-mt-2 tw:min-h-12 tw:w-full tw:rounded-lg tw:border tw:border-mt-border tw:bg-mt-surface tw:px-3 tw:text-base tw:outline-none tw:focus:border-emerald-700 tw:focus:ring-2 tw:focus:ring-emerald-700/20 tw:disabled:bg-mt-surface-soft tw:disabled:text-mt-text-muted"
                 @change="onMunicipalityChange"
               >
                 <option value="" disabled>{{ loadingMunicipalities ? 'Carregando municípios…' : 'Selecione um município' }}</option>
@@ -337,18 +337,18 @@ onMounted(load)
                   {{ municipality.nome }}
                 </option>
               </select>
-              <p v-if="selectedCode" class="tw:-mt-2 tw:text-xs tw:text-slate-500">Código IBGE: {{ selectedCode }}</p>
+              <p v-if="selectedCode" class="tw:-mt-2 tw:text-xs tw:text-mt-text-muted">Código IBGE: {{ selectedCode }}</p>
 
               <button
                 type="button"
-                class="tw:min-h-11 tw:rounded-lg tw:border tw:border-emerald-800 tw:px-4 tw:font-semibold tw:text-emerald-900 tw:hover:bg-emerald-50 tw:focus-visible:outline tw:focus-visible:outline-2 tw:focus-visible:outline-offset-2 tw:focus-visible:outline-emerald-700 tw:disabled:cursor-not-allowed tw:disabled:opacity-60"
+                class="tw:min-h-11 tw:rounded-lg tw:border tw:border-mt-green tw:px-4 tw:font-semibold tw:text-mt-teal tw:hover:bg-mt-surface-soft tw:focus-visible:outline tw:focus-visible:outline-2 tw:focus-visible:outline-offset-2 tw:focus-visible:outline-emerald-700 tw:disabled:cursor-not-allowed tw:disabled:opacity-60"
                 :disabled="selectorsLocked || !selectedCode"
                 @click="previewBoundary"
               >{{ loadingBoundary ? 'Consultando limite…' : previewGeometry ? 'Atualizar prévia oficial' : 'Pré-visualizar limite oficial' }}</button>
             </div>
 
-            <div v-if="isChangingMunicipality" class="tw:mt-5 tw:rounded-xl tw:border tw:border-amber-300 tw:bg-amber-50 tw:p-4">
-              <label class="tw:flex tw:items-start tw:gap-3 tw:text-sm tw:leading-5 tw:text-amber-950">
+            <div v-if="isChangingMunicipality" class="tw:mt-5 tw:rounded-xl tw:border tw:border-mt-border tw:bg-mt-surface-soft tw:p-4">
+              <label class="tw:flex tw:items-start tw:gap-3 tw:text-sm tw:leading-5 tw:text-mt-ink">
                 <input v-model="confirmMunicipalityChange" type="checkbox" :disabled="selectorsLocked" class="tw:mt-1 tw:h-4 tw:w-4 tw:shrink-0 tw:accent-amber-700" />
                 <span>Confirmo a alteração do município da empresa. O recorte geográfico dos dados será atualizado.</span>
               </label>
@@ -361,31 +361,31 @@ onMounted(load)
               @click="save"
             >{{ saving ? 'Salvando…' : 'Salvar configuração oficial' }}</button>
 
-            <p class="tw:mt-3 tw:text-xs tw:leading-5 tw:text-slate-500">O sistema confirma novamente código, nome, estado e geometria diretamente no IBGE ao salvar.</p>
+            <p class="tw:mt-3 tw:text-xs tw:leading-5 tw:text-mt-text-muted">O sistema confirma novamente código, nome, estado e geometria diretamente no IBGE ao salvar.</p>
           </div>
 
-          <aside class="tw:rounded-2xl tw:border tw:border-slate-200 tw:bg-white tw:p-5 tw:shadow-sm tw:sm:p-7" aria-label="Prévia do limite municipal">
+          <aside class="tw:rounded-2xl tw:border tw:border-mt-border tw:bg-mt-surface tw:p-5 tw:shadow-sm tw:sm:p-7" aria-label="Prévia do limite municipal">
             <div class="tw:flex tw:items-start tw:justify-between tw:gap-3">
               <div>
                 <h2 class="tw:text-lg tw:font-semibold">Prévia do limite</h2>
-                <p class="tw:mt-1 tw:text-sm tw:text-slate-600">{{ selectedMunicipality?.nome || organization.municipalityName || 'Escolha um município' }}<span v-if="selectedUf"> / {{ selectedUf }}</span></p>
+                <p class="tw:mt-1 tw:text-sm tw:text-mt-text-muted">{{ selectedMunicipality?.nome || organization.municipalityName || 'Escolha um município' }}<span v-if="selectedUf"> / {{ selectedUf }}</span></p>
               </div>
-              <span class="tw:rounded-full tw:bg-emerald-50 tw:px-3 tw:py-1 tw:text-xs tw:font-semibold tw:text-emerald-800">IBGE</span>
+              <span class="tw:rounded-full tw:bg-mt-surface-soft tw:px-3 tw:py-1 tw:text-xs tw:font-semibold tw:text-mt-green">IBGE</span>
             </div>
 
-            <div class="tw:mt-5 tw:flex tw:min-h-56 tw:items-center tw:justify-center tw:rounded-xl tw:bg-emerald-50 tw:p-4">
+            <div class="tw:mt-5 tw:flex tw:min-h-56 tw:items-center tw:justify-center tw:rounded-xl tw:bg-mt-surface-soft tw:p-4">
               <svg v-if="svgPaths.length" viewBox="0 0 100 100" class="tw:h-52 tw:w-full tw:max-w-sm" role="img" :aria-label="`Forma do limite municipal de ${selectedMunicipality?.nome || organization.municipalityName || 'município selecionado'}`">
                   <path v-for="(path, index) in svgPaths" :key="index" class="municipality-settings-page__boundary" :d="path" fill="#a3e635" fill-opacity="0.7" stroke="#166534" stroke-width="0.7" fill-rule="evenodd" />
               </svg>
-              <p v-else class="tw:max-w-xs tw:text-center tw:text-sm tw:leading-6 tw:text-slate-600">Selecione o município e consulte o limite oficial para visualizar o polígono aqui.</p>
+              <p v-else class="tw:max-w-xs tw:text-center tw:text-sm tw:leading-6 tw:text-mt-text-muted">Selecione o município e consulte o limite oficial para visualizar o polígono aqui.</p>
             </div>
 
-            <dl v-if="organization.municipalityCode" class="tw:mt-5 tw:space-y-2 tw:border-t tw:border-slate-200 tw:pt-4 tw:text-xs tw:text-slate-600">
+            <dl v-if="organization.municipalityCode" class="tw:mt-5 tw:space-y-2 tw:border-t tw:border-mt-border tw:pt-4 tw:text-xs tw:text-mt-text-muted">
               <div class="tw:flex tw:justify-between tw:gap-3"><dt>Configuração atual</dt><dd class="tw:text-right tw:font-medium">{{ organization.municipalityCode }} · {{ organization.municipalityName }} / {{ organization.municipalityUf }}</dd></div>
               <div class="tw:flex tw:justify-between tw:gap-3"><dt>Obtido em</dt><dd class="tw:text-right">{{ formatRetrievedAt(organization.municipalityGeometryRetrievedAt) }}</dd></div>
               <div v-if="organization.municipalityGeometrySourceVersion" class="tw:flex tw:justify-between tw:gap-3"><dt>Fonte</dt><dd class="tw:text-right">{{ organization.municipalityGeometrySourceVersion }}</dd></div>
             </dl>
-            <p class="tw:mt-4 tw:text-xs tw:leading-5 tw:text-slate-500">A prévia é ilustrativa e serve para confirmar o município selecionado. A geometria oficial é obtida e validada pelo servidor.</p>
+            <p class="tw:mt-4 tw:text-xs tw:leading-5 tw:text-mt-text-muted">A prévia é ilustrativa e serve para confirmar o município selecionado. A geometria oficial é obtida e validada pelo servidor.</p>
           </aside>
         </section>
       </div>
