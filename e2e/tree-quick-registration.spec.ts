@@ -186,6 +186,115 @@ async function prepareMap(page: Page, options: MapFixtureOptions = {}) {
   }
 }
 
+async function prepareMapTreeRestoreAfterTransientFailure(page: Page) {
+  const baseTree = {
+    id: 'base-tree',
+    name: 'Ipê compartilhado',
+    createdById: 'admin-owner',
+    source: 'MAPTREE',
+    municipalityCode: '2304400',
+    verificationStatus: 'PENDING',
+    reviewState: 'PENDING',
+    canConfirmMunicipality: true,
+    latitude: -5.18,
+    longitude: -38.12,
+    status: 'NORMAL',
+    species: { commonName: 'Ipê', scientificName: 'Handroanthus' },
+  }
+  const privateTree = {
+    id: 'private-tree',
+    name: 'Árvore privada',
+    createdById: userId,
+    source: 'USER',
+    isMine: true,
+    latitude: -5.179,
+    longitude: -38.121,
+    status: 'NORMAL',
+    species: { commonName: 'Oiti', scientificName: 'Licania tomentosa' },
+  }
+  const updatedBaseTree = {
+    ...baseTree,
+    name: 'Ipê compartilhado atualizado',
+    canConfirmMunicipality: false,
+  }
+  const fixture = await prepareMap(page, {
+    role: 'MANAGER',
+    path: '/manager/map?treeMapLat=-5.18&treeMapLng=-38.12&treeMapZoom=17',
+    viewport: { width: 1280, height: 900 },
+    loadedTrees: [baseTree, privateTree],
+    treeDetailsById: {
+      'base-tree': baseTree,
+      'private-tree': null,
+    },
+  })
+  let baseTreeDetailRequests = 0
+  let nextDetailFailure = 503
+  let shouldFailNextDetail = false
+  let detailFailures = 0
+  await page.route('**/api/trees/base-tree', async (route) => {
+    if (route.request().method() === 'GET') {
+      baseTreeDetailRequests += 1
+      if (shouldFailNextDetail) {
+        shouldFailNextDetail = false
+        detailFailures += 1
+        return route.fulfill({ status: nextDetailFailure, json: { message: 'temporary failure' } })
+      }
+    }
+    return route.fallback()
+  })
+
+  await fixture.waitForInitialBounds()
+  const marker = page.getByRole('button', { name: /identificação base-tree/i })
+  await expect(marker).toBeVisible()
+  await expect(page.getByRole('button', { name: /identificação private-tree/i })).toBeVisible()
+  await marker.click()
+  await expect(page.locator('.ai-drawer')).toBeVisible()
+  await expect(page.getByTestId('confirm-map-tree-municipality')).toBeVisible()
+  await expect(page.getByTestId('ai-drawer-tree-name')).toHaveText('Ipê compartilhado')
+  expect(baseTreeDetailRequests).toBe(1)
+
+  await page.locator('#pruning-map-container').evaluate((element) => {
+    element.setAttribute('data-e2e-map-instance', 'before-unlink')
+  })
+  const boundsBeforeUnlink = fixture.getBoundsRequestCount()
+  const boundsQueryBeforeUnlink = fixture.getBoundsQueries().at(-1)
+  const urlBeforeUnlink = page.url()
+  const accessTokenBeforeUnlink = await page.evaluate(() => localStorage.getItem('accessToken'))
+
+  fixture.setLoadedTrees([updatedBaseTree])
+  fixture.setTreeDetails('base-tree', updatedBaseTree)
+  fixture.setProfile({
+    id: userId,
+    name: 'Gestor sem vínculo',
+    email: 'manager@example.test',
+    role: 'MANAGER',
+    isActive: true,
+    organizationId: null,
+    organization: null,
+  })
+  shouldFailNextDetail = true
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  await expect(page.getByTestId('map-selection-restore-error')).toBeVisible()
+
+  return {
+    baseTree,
+    privateTree,
+    updatedBaseTree,
+    fixture,
+    marker,
+    boundsBeforeUnlink,
+    boundsQueryBeforeUnlink,
+    urlBeforeUnlink,
+    accessTokenBeforeUnlink,
+    getBaseTreeDetailRequests: () => baseTreeDetailRequests,
+    getDetailFailures: () => detailFailures,
+    failNextDetailWith: (status: number) => {
+      nextDetailFailure = status
+      shouldFailNextDetail = true
+    },
+  }
+}
+
 async function activateQuickRegistration(page: Page, selectSpecies = true) {
   await expect(page.getByTestId('map-tap-instruction')).toContainText(
     'Para cadastrar: toque no local da árvore, escolha a espécie e clique em Salvar árvore.',
@@ -423,7 +532,7 @@ test('gestor perde o vínculo com a árvore MapTree aberta e restaura detalhes a
   }
   const fixture = await prepareMap(page, {
     role: 'MANAGER',
-    path: '/manager/map',
+    path: '/manager/map?treeMapLat=-5.18&treeMapLng=-38.12&treeMapZoom=17',
     viewport: { width: 1280, height: 900 },
     loadedTrees: [baseTree, privateTree],
     treeDetailsById: {
@@ -482,6 +591,288 @@ test('gestor perde o vínculo com a árvore MapTree aberta e restaura detalhes a
     'before-unlink',
   )
   expect(await page.evaluate(async () => (await fetch('/api/trees/private-tree')).status)).toBe(404)
+})
+
+test('503 transitório mantém a recuperação ao voltar para a mesma aba', async ({ page }) => {
+  const scenario = await prepareMapTreeRestoreAfterTransientFailure(page)
+
+  expect(scenario.getBaseTreeDetailRequests()).toBe(2)
+  expect(scenario.getDetailFailures()).toBe(1)
+  expect(scenario.fixture.getBoundsRequestCount()).toBe(scenario.boundsBeforeUnlink + 1)
+  expect(scenario.fixture.getBoundsQueries().at(-1)).toBe(scenario.boundsQueryBeforeUnlink)
+  await expect(page.getByTestId('retry-map-selection-restore')).toBeVisible()
+  await expect(page.locator('.ai-drawer')).toHaveCount(0)
+
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+
+  await expect(page.locator('.ai-drawer')).toBeVisible()
+  await expect(page.getByTestId('ai-drawer-tree-name')).toHaveText('Ipê compartilhado atualizado')
+  await expect(page.getByTestId('map-selection-restore-error')).toHaveCount(0)
+  await expect(page.getByTestId('confirm-map-tree-municipality')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /identificação base-tree/i })).toBeVisible()
+  await expect(page.getByRole('button', { name: /identificação private-tree/i })).toHaveCount(0)
+  expect(scenario.getBaseTreeDetailRequests()).toBe(3)
+  expect(scenario.getDetailFailures()).toBe(1)
+  expect(scenario.fixture.getBoundsRequestCount()).toBe(scenario.boundsBeforeUnlink + 2)
+  expect(scenario.fixture.getBoundsQueries().at(-1)).toBe(scenario.boundsQueryBeforeUnlink)
+  expect(await page.evaluate(() => localStorage.getItem('accessToken'))).toBe(
+    scenario.accessTokenBeforeUnlink,
+  )
+  expect(page.url()).toBe(scenario.urlBeforeUnlink)
+  expect(scenario.fixture.getPageLoadCount()).toBe(1)
+  await expect(page.locator('#pruning-map-container')).toHaveAttribute(
+    'data-e2e-map-instance',
+    'before-unlink',
+  )
+})
+
+test('botão repete a consulta sem duplicar requisições e permite nova tentativa após outro 503', async ({ page }) => {
+  const scenario = await prepareMapTreeRestoreAfterTransientFailure(page)
+  scenario.failNextDetailWith(503)
+
+  let releaseDetail!: () => void
+  let signalHeldDetail!: () => void
+  const heldDetail = new Promise<void>((resolve) => { releaseDetail = resolve })
+  const heldRequestStarted = new Promise<void>((resolve) => { signalHeldDetail = resolve })
+  let heldDetailRequests = 0
+  await page.route('**/api/trees/base-tree', async (route) => {
+    if (route.request().method() === 'GET') {
+      heldDetailRequests += 1
+      signalHeldDetail()
+      await heldDetail
+    }
+    return route.fallback()
+  })
+
+  try {
+    await page.getByTestId('retry-map-selection-restore').dblclick()
+    await heldRequestStarted
+    expect(scenario.getBaseTreeDetailRequests()).toBe(2)
+  } finally {
+    releaseDetail()
+  }
+
+  await expect(page.getByTestId('map-selection-restore-error')).toBeVisible()
+  expect(heldDetailRequests).toBe(1)
+  expect(scenario.getBaseTreeDetailRequests()).toBe(3)
+  expect(scenario.getDetailFailures()).toBe(2)
+
+  await page.getByTestId('retry-map-selection-restore').click()
+
+  await expect(page.locator('.ai-drawer')).toBeVisible()
+  await expect(page.getByTestId('ai-drawer-tree-name')).toHaveText('Ipê compartilhado atualizado')
+  expect(scenario.getBaseTreeDetailRequests()).toBe(4)
+  expect(scenario.getDetailFailures()).toBe(2)
+})
+
+for (const status of [403, 404]) {
+  test(`recusa HTTP ${status} descarta a restauração pendente`, async ({ page }) => {
+    const scenario = await prepareMapTreeRestoreAfterTransientFailure(page)
+    scenario.failNextDetailWith(status)
+
+    await page.getByTestId('retry-map-selection-restore').click()
+
+    await expect(page.locator('.ai-drawer')).toHaveCount(0)
+    await expect(page.getByTestId('map-selection-restore-error')).toHaveCount(0)
+    const detailRequestsAfterRefusal = scenario.getBaseTreeDetailRequests()
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+    await expect.poll(() => scenario.getBaseTreeDetailRequests()).toBe(detailRequestsAfterRefusal)
+  })
+}
+
+for (const invalidDetails of [
+  { label: 'origem privada', patch: { source: 'USER' } },
+  { label: 'ID incompatível', patch: { id: 'different-tree' } },
+]) {
+  test(`${invalidDetails.label} não reabre dados após 503`, async ({ page }) => {
+    const scenario = await prepareMapTreeRestoreAfterTransientFailure(page)
+    scenario.fixture.setTreeDetails('base-tree', {
+      ...scenario.updatedBaseTree,
+      ...invalidDetails.patch,
+    })
+
+    await page.getByTestId('retry-map-selection-restore').click()
+
+    await expect(page.locator('.ai-drawer')).toHaveCount(0)
+    await expect(page.getByTestId('map-selection-restore-error')).toHaveCount(0)
+    expect(scenario.getBaseTreeDetailRequests()).toBe(3)
+  })
+}
+
+test('mudança de perfil invalida a intenção de outra área de acesso', async ({ page }) => {
+  const scenario = await prepareMapTreeRestoreAfterTransientFailure(page)
+  scenario.fixture.setProfile({
+    id: userId,
+    name: 'Gestor sem vínculo',
+    email: 'manager@example.test',
+    role: 'USER',
+    isActive: true,
+    organizationId: null,
+    organization: null,
+  })
+
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+
+  await expect(page.getByTestId('map-selection-restore-error')).toHaveCount(0)
+  await expect(page.locator('.ai-drawer')).toHaveCount(0)
+  expect(scenario.getBaseTreeDetailRequests()).toBe(2)
+})
+
+test('alerta e botão de restauração cabem em desktop, largura intermediária e celular', async ({ page }) => {
+  await prepareMapTreeRestoreAfterTransientFailure(page)
+  const banner = page.getByTestId('map-area-banner')
+  const title = page.getByTestId('map-readonly-title')
+  const alert = page.getByTestId('map-selection-restore-error')
+  const retry = page.getByTestId('retry-map-selection-restore')
+
+  for (const viewport of [
+    { width: 1280, height: 900 },
+    { width: 900, height: 900 },
+    { width: 390, height: 844 },
+  ]) {
+    await page.setViewportSize(viewport)
+    await expect(title).toHaveText('Base MapTree · Somente leitura')
+    await expect(title).toBeVisible()
+    await expect(retry).toBeVisible()
+    const bannerBox = await banner.boundingBox()
+    const titleBox = await title.boundingBox()
+    const alertBox = await alert.boundingBox()
+    const retryBox = await retry.boundingBox()
+    expect(bannerBox).not.toBeNull()
+    expect(titleBox).not.toBeNull()
+    expect(alertBox).not.toBeNull()
+    expect(retryBox).not.toBeNull()
+    const bannerBounds = bannerBox as NonNullable<typeof bannerBox>
+    const titleBounds = titleBox as NonNullable<typeof titleBox>
+    const alertBounds = alertBox as NonNullable<typeof alertBox>
+    const retryBounds = retryBox as NonNullable<typeof retryBox>
+    expect(alertBounds.width).toBeGreaterThanOrEqual(bannerBounds.width - 30)
+    expect(alertBounds.height).toBeGreaterThan(32)
+    expect(alertBounds.y).toBeGreaterThanOrEqual(titleBounds.y + titleBounds.height - 1)
+    expect(retryBounds.x).toBeGreaterThanOrEqual(alertBounds.x - 1)
+    expect(retryBounds.x + retryBounds.width).toBeLessThanOrEqual(
+      alertBounds.x + alertBounds.width + 1,
+    )
+    expect(retryBounds.y + retryBounds.height).toBeLessThanOrEqual(
+      alertBounds.y + alertBounds.height + 1,
+    )
+    expect(retryBounds.height).toBeGreaterThanOrEqual(44)
+    expect(await page.locator('body').evaluate((element) => element.scrollWidth)).toBeLessThanOrEqual(
+      viewport.width,
+    )
+  }
+})
+
+test('nova tentativa do alerta funciona com Tab e Enter', async ({ page }) => {
+  const scenario = await prepareMapTreeRestoreAfterTransientFailure(page)
+  const retry = page.getByTestId('retry-map-selection-restore')
+  await page.getByRole('button', { name: 'Buscar endereço' }).focus()
+  await page.keyboard.press('Tab')
+  await expect(retry).toBeFocused()
+  await page.keyboard.press('Enter')
+
+  await expect(page.locator('.ai-drawer')).toBeVisible()
+  await expect(page.getByTestId('ai-drawer-tree-name')).toHaveText('Ipê compartilhado atualizado')
+  expect(scenario.getBaseTreeDetailRequests()).toBe(3)
+})
+
+test('nova tentativa do alerta responde a toque', async ({ browser }) => {
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    isMobile: true,
+    hasTouch: true,
+  })
+  try {
+    const page = await context.newPage()
+    const scenario = await prepareMapTreeRestoreAfterTransientFailure(page)
+    await page.getByTestId('retry-map-selection-restore').tap()
+
+    await expect(page.locator('.ai-drawer')).toBeVisible()
+    await expect(page.getByTestId('ai-drawer-tree-name')).toHaveText('Ipê compartilhado atualizado')
+    expect(scenario.getBaseTreeDetailRequests()).toBe(3)
+  } finally {
+    await context.close()
+  }
+})
+
+test('seleção B continua aberta quando os detalhes atrasados de A retornam', async ({ page }) => {
+  const treeA = {
+    id: 'base-tree',
+    name: 'Ipê compartilhado',
+    createdById: 'admin-owner',
+    source: 'MAPTREE',
+    latitude: -5.18,
+    longitude: -38.12,
+    status: 'NORMAL',
+    species: { commonName: 'Ipê', scientificName: 'Handroanthus' },
+  }
+  const treeB = {
+    id: 'base-tree-b',
+    name: 'Oiti compartilhado',
+    createdById: 'admin-owner',
+    source: 'MAPTREE',
+    latitude: -5.1825,
+    longitude: -38.116,
+    status: 'NORMAL',
+    species: { commonName: 'Oiti', scientificName: 'Licania tomentosa' },
+  }
+  const updatedTreeA = { ...treeA, name: 'Ipê compartilhado atualizado' }
+  const fixture = await prepareMap(page, {
+    role: 'MANAGER',
+    path: '/manager/map?treeMapLat=-5.18&treeMapLng=-38.12&treeMapZoom=17',
+    viewport: { width: 1280, height: 900 },
+    loadedTrees: [treeA, treeB],
+    treeDetailsById: { 'base-tree': treeA, 'base-tree-b': treeB },
+  })
+  let holdRestoreA = false
+  let signalRestoreA!: () => void
+  let signalRestoreACompleted!: () => void
+  let releaseRestoreA!: () => void
+  const restoreAHeld = new Promise<void>((resolve) => { signalRestoreA = resolve })
+  const restoreAReleased = new Promise<void>((resolve) => { releaseRestoreA = resolve })
+  const restoreACompleted = new Promise<void>((resolve) => { signalRestoreACompleted = resolve })
+  await page.route('**/api/trees/base-tree', async (route) => {
+    if (route.request().method() === 'GET' && holdRestoreA) {
+      holdRestoreA = false
+      signalRestoreA()
+      await restoreAReleased
+      await route.fallback()
+      signalRestoreACompleted()
+      return
+    }
+    return route.fallback()
+  })
+
+  await fixture.waitForInitialBounds()
+  await page.getByRole('button', {
+    name: 'Analisar Ipê compartilhado, espécie Ipê, identificação base-tree, Base MapTree',
+  }).click()
+  await expect(page.getByTestId('ai-drawer-tree-name')).toHaveText('Ipê compartilhado')
+  fixture.setLoadedTrees([updatedTreeA, treeB])
+  fixture.setTreeDetails('base-tree', updatedTreeA)
+  fixture.setProfile({
+    id: userId,
+    name: 'Gestor sem vínculo',
+    email: 'manager@example.test',
+    role: 'MANAGER',
+    isActive: true,
+    organizationId: null,
+    organization: null,
+  })
+  holdRestoreA = true
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  try {
+    await restoreAHeld
+    await page.getByRole('button', {
+      name: 'Analisar Oiti compartilhado, espécie Oiti, identificação base-tree-b, Base MapTree',
+    }).click()
+    await expect(page.getByTestId('ai-drawer-tree-name')).toHaveText('Oiti compartilhado')
+  } finally {
+    releaseRestoreA()
+  }
+  await restoreACompleted
+  await expect(page.locator('.ai-drawer')).toBeVisible()
+  await expect(page.getByTestId('ai-drawer-tree-name')).toHaveText('Oiti compartilhado')
 })
 
 test('perda de vínculo encerra a prática do tutorial no retorno à aba', async ({ page }) => {

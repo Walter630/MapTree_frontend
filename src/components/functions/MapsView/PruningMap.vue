@@ -3278,6 +3278,11 @@ export default defineComponent({
 
       const existingRestoreIntent = getPendingMapTreeSelectionRestore()
       let selectionRestoreIntent: MapTreeSelectionRestoreIntent | null = null
+      const pendingIntentMatchesProfile = Boolean(
+        existingRestoreIntent &&
+          existingRestoreIntent.userId === profile.id &&
+          existingRestoreIntent.targetProfileKey === mapProfileRestoreKey(profile),
+      )
       if (membershipChanged && previousUser?.id === profile.id) {
         if (aiDrawerOpen.value && selectedTree.value?.source === 'MAPTREE') {
           selectionRestoreIntent = captureMapTreeSelectionRestore(
@@ -3285,13 +3290,11 @@ export default defineComponent({
             selectedTree.value.id,
             mapProfileRestoreKey(profile),
           )
-        } else if (existingRestoreIntent) {
-          selectionRestoreIntent = captureMapTreeSelectionRestore(
-            existingRestoreIntent.userId,
-            existingRestoreIntent.treeId,
-            mapProfileRestoreKey(profile),
-          )
+        } else if (pendingIntentMatchesProfile) {
+          selectionRestoreIntent = existingRestoreIntent
         }
+      } else if (pendingIntentMatchesProfile) {
+        selectionRestoreIntent = existingRestoreIntent
       }
       if (!selectionRestoreIntent) cancelMapTreeSelectionRestore()
 
@@ -6434,6 +6437,7 @@ export default defineComponent({
       elevation="4"
       data-testid="map-area-banner"
       role="region"
+      :class="{ 'map-area-banner--restore-error': selectionRestoreError }"
       :aria-label="quickTreeReadOnly ? 'Base MapTree, somente leitura' : 'Área autorizada para cadastro'"
     >
       <div class="map-area-banner__copy">
@@ -6510,21 +6514,23 @@ export default defineComponent({
       </div>
       <v-alert
         v-if="selectionRestoreError"
-        class="mt-2"
+        class="map-area-banner__restore-alert"
         density="compact"
         type="warning"
         variant="tonal"
         role="alert"
         data-testid="map-selection-restore-error"
       >
-        <span>{{ selectionRestoreError }}</span>
-        <v-btn
-          class="ms-2"
-          size="small"
-          variant="text"
-          data-testid="retry-map-selection-restore"
-          @click="retryMapTreeSelectionRestore"
-        >Tentar novamente</v-btn>
+        <div class="map-area-banner__restore-content">
+          <span>{{ selectionRestoreError }}</span>
+          <v-btn
+            class="map-area-banner__restore-retry"
+            size="small"
+            variant="text"
+            data-testid="retry-map-selection-restore"
+            @click="retryMapTreeSelectionRestore"
+          >Tentar novamente</v-btn>
+        </div>
       </v-alert>
       <v-btn
         v-if="quickTreeBoundaryNeedsManager && quickTreeCanConfigureMunicipality"
@@ -8580,12 +8586,49 @@ export default defineComponent({
   box-shadow: 0 5px 20px rgba(24, 38, 29, 0.14);
 }
 
+.map-area-banner--restore-error {
+  flex-wrap: wrap;
+}
+
 .map-area-banner__copy {
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
   gap: 2px;
   min-width: 0;
+}
+
+.map-area-banner__restore-alert {
+  box-sizing: border-box;
+  flex: 1 0 100%;
+  min-width: 0;
+  width: 100%;
+}
+
+.map-area-banner__restore-alert :deep(.v-alert__content) {
+  min-width: 0;
+  width: 100%;
+}
+
+.map-area-banner__restore-content {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  width: 100%;
+}
+
+.map-area-banner__restore-content > span {
+  flex: 1 1 16rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.map-area-banner__restore-retry {
+  flex: 0 0 auto;
+  min-height: 44px;
 }
 
 .map-area-banner__copy strong,
