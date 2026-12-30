@@ -1,6 +1,10 @@
 import { expect, it } from 'vitest'
 import type * as L from 'leaflet'
-import { createTreeClusterIcon, createTreeSpeciesMarkerIcon } from './treeMarkerIcons'
+import {
+  BASE_MAPTREE_LOGO_SRC,
+  createTreeClusterIcon,
+  createTreeSpeciesMarkerIcon,
+} from './treeMarkerIcons'
 
 function htmlOf(icon: L.DivIcon): string {
   if (typeof icon.options.html !== 'string') throw new Error('Marcador sem conteúdo HTML')
@@ -52,7 +56,8 @@ it('marca a origem Base MapTree sem mudar o contorno de estado', () => {
   })
   const baseHtml = htmlOf(baseTree)
   expect(baseHtml).toContain('class="tree-map-origin-badge"')
-  expect(baseHtml).toContain('>M</span>')
+  expect(baseHtml).toContain(`src="${BASE_MAPTREE_LOGO_SRC}"`)
+  expect(baseHtml).not.toContain('#6b217e')
   expect(baseHtml).toContain('class="tree-species-glyph"')
   expect(baseHtml.indexOf('class="tree-species-glyph"')).toBeLessThan(
     baseHtml.indexOf('class="tree-map-origin-badge"'),
@@ -63,6 +68,7 @@ it('marca a origem Base MapTree sem mudar o contorno de estado', () => {
   const cluster = htmlOf(createTreeClusterIcon(3, 'medium', true))
   expect(cluster).toContain('3 árvores agrupadas, inclui Base MapTree')
   expect(cluster).toContain('class="tree-map-origin-badge"')
+  expect(cluster).toContain(`src="${BASE_MAPTREE_LOGO_SRC}"`)
 })
 
 it('não expõe contagem inválida como marcação', () => {
