@@ -385,7 +385,7 @@ onMounted(loadDashboard)
           <router-link to="/admin/map?openTreeCsvImport=true">
             <span class="shortcut-icon"><v-icon>mdi-file-delimited-outline</v-icon></span>
             <div>
-              <strong>Importar árvores via CSV</strong><span>Envie um CSV MapTree IA para adicionar árvores ao mapa</span>
+              <strong>Importar árvores via CSV</strong><span>Envie um CSV MapTree IA ou de coordenadas (X,Y,Z,Name) para adicionar árvores ao mapa</span>
             </div>
             <v-icon size="19">mdi-chevron-right</v-icon>
           </router-link>
