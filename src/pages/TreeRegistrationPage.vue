@@ -12,6 +12,7 @@ import {
 } from '@/utils/measurementInput'
 import PageHeader from '@/components/shared/PageHeader.vue'
 import TreeSavingOverlay from '@/components/shared/TreeSavingOverlay.vue'
+import AdminMunicipalityPicker, { type AdminMunicipalitySelection } from '@/components/shared/AdminMunicipalityPicker.vue'
 import MunicipalityLocationPicker from '@/components/shared/MunicipalityLocationPicker.vue'
 import TreeSpeciesPicker, { type TreeSpeciesOption } from '@/components/shared/TreeSpeciesPicker.vue'
 import { clearTreeCreateAttemptKey, getTreeCreateAttemptKey } from '@/utils/treeCreateAttempt'
@@ -76,6 +77,7 @@ function onSpeciesCreated(createdSpecies: SpeciesOption) {
 }
 
 const form = reactive({
+  name: '',
   speciesId: typeof route.query.speciesId === 'string' ? route.query.speciesId : '',
   latitude: initialCoordinate(route.query.latitude, -90, 90),
   longitude: initialCoordinate(route.query.longitude, -180, 180),
@@ -103,6 +105,7 @@ const returnMapQuery = computed(() => {
     'treeMapZoom',
     'treeMapRegion',
     'treeMapFilter',
+    'treeMapOrigin',
     'treeMapDimension',
     'treeMapCategory',
     'treeMapHeat',
@@ -137,18 +140,21 @@ const pageTitle = computed(() =>
   isEditMode.value
     ? 'Editar árvore'
     : isAdmin.value
-      ? 'Cadastrar árvore na organização'
+      ? 'Cadastrar árvore na Base MapTree'
       : 'Cadastrar árvore',
 )
 const pageSubtitle = computed(() =>
   isEditMode.value
-    ? 'Atualize os dados da árvore cadastrada por você.'
+    ? 'Atualize o nome, a espécie e os dados da árvore cadastrada por você.'
+    : isAdmin.value
+      ? 'Publique uma árvore na base compartilhada com código IBGE e ponto municipal conferidos.'
     : 'Cadastre a localização e os dados mínimos para a equipe encontrar a árvore.',
 )
-const requiresMunicipalityBoundary = computed(() => !isAdmin.value && !isEditMode.value)
+const requiresMunicipalityBoundary = computed(() => !isEditMode.value)
 const municipalityGeometry = ref<MunicipalityGeometry | null>(null)
 const municipalityName = ref('')
 const municipalityUf = ref('')
+const municipalityCode = ref('')
 const municipalityBoundaryLoading = ref(false)
 const municipalityBoundaryError = ref('')
 const outsideMapPickMessage = ref('')
@@ -203,6 +209,7 @@ const canSubmitLocation = computed(() => {
   ) {
     return false
   }
+  if (isAdmin.value && !municipalityCode.value) return false
   return !currentPointOutsideMunicipality.value && !outsideMapPickMessage.value
 })
 const mapLocation = computed<GeographicPoint | null>({
@@ -223,6 +230,7 @@ function initialCoordinate(value: unknown, min: number, max: number): string {
 
 async function loadMunicipalityBoundary() {
   if (!requiresMunicipalityBoundary.value || municipalityBoundaryLoading.value) return
+  if (isAdmin.value) return
   municipalityBoundaryLoading.value = true
   municipalityBoundaryError.value = ''
   municipalityGeometry.value = null
@@ -260,6 +268,15 @@ async function loadMunicipalityBoundary() {
   } finally {
     municipalityBoundaryLoading.value = false
   }
+}
+
+function updateAdminMunicipality(value: AdminMunicipalitySelection | null) {
+  municipalityCode.value = value?.code ?? ''
+  municipalityName.value = value?.name ?? ''
+  municipalityUf.value = value?.uf ?? ''
+  municipalityGeometry.value = value?.geometry ?? null
+  municipalityBoundaryError.value = ''
+  outsideMapPickMessage.value = ''
 }
 
 function rejectOutsideMapPick() {
@@ -383,8 +400,11 @@ async function loadExistingTree() {
     if (!data?.id || data.id !== editTreeId.value || !data.updatedAt) {
       throw new Error('A API não devolveu a versão da árvore.')
     }
-    if (appStore.user?.role === 'USER' && data.createdById !== appStore.user.id) {
-      editLoadError.value = 'Você só pode editar árvores cadastradas por você na sua empresa.'
+    if (
+      (appStore.user?.role === 'USER' || appStore.user?.role === 'MANAGER') &&
+      data.createdById !== appStore.user.id
+    ) {
+      editLoadError.value = 'Você só pode corrigir o nome e a espécie de árvores cadastradas por você.'
       return
     }
 
@@ -392,6 +412,7 @@ async function loadExistingTree() {
     if (!Number.isFinite(updatedAt.getTime())) {
       throw new Error('A API não devolveu uma versão válida da árvore.')
     }
+    form.name = data.name || ''
     form.speciesId = data.idSpecies || data.speciesId || data.species?.id || ''
     form.latitude = String(data.latitude ?? data.lat ?? '')
     form.longitude = String(data.longitude ?? data.lng ?? '')
@@ -414,6 +435,7 @@ async function loadExistingTree() {
 }
 
 function resetForm() {
+  form.name = ''
   form.speciesId = ''
   form.latitude = ''
   form.longitude = ''
@@ -516,18 +538,28 @@ async function submit() {
     }
 
     const payload: {
+      name?: string | null
       idSpecies: string
       latitude: number
       longitude: number
       status: string
       vigor: string
       age?: string
+      sharedMunicipalityCode?: string
     } = {
+      ...(isEditMode.value
+        ? { name: form.name.trim() || null }
+        : form.name.trim()
+          ? { name: form.name.trim() }
+          : {}),
       idSpecies: form.speciesId,
       latitude: Number(form.latitude),
       longitude: Number(form.longitude),
       status: form.status,
       vigor: form.vigor,
+      ...(isAdmin.value && municipalityCode.value
+        ? { sharedMunicipalityCode: municipalityCode.value }
+        : {}),
     }
 
     if (form.age) {
@@ -596,7 +628,7 @@ async function submit() {
 onMounted(() => {
   void loadSpecies()
   if (isEditMode.value) void loadExistingTree()
-  else if (requiresMunicipalityBoundary.value) void loadMunicipalityBoundary()
+  else if (requiresMunicipalityBoundary.value && !isAdmin.value) void loadMunicipalityBoundary()
 })
 
 watch(
@@ -609,7 +641,7 @@ watch(
       editReady.value = false
       editUpdatedAt.value = null
       editLoadError.value = ''
-      if (requiresMunicipalityBoundary.value) void loadMunicipalityBoundary()
+      if (requiresMunicipalityBoundary.value && !isAdmin.value) void loadMunicipalityBoundary()
     }
   },
 )
@@ -739,6 +771,19 @@ watch(
           </div>
         </div>
         <v-row>
+          <v-col cols="12">
+            <v-text-field
+              v-model="form.name"
+              label="Nome da árvore (opcional)"
+              hint="Nome local ou identificação própria; a espécie é cadastrada separadamente."
+              persistent-hint
+              maxlength="120"
+              counter="120"
+              variant="outlined"
+              :disabled="loading || loadingExistingTree"
+              data-testid="tree-name"
+            />
+          </v-col>
           <v-col cols="12" md="7">
             <v-card variant="outlined" rounded="lg" class="species-picker pa-4">
               <div class="d-flex align-center ga-2 mb-3">
@@ -776,6 +821,11 @@ watch(
         </v-row>
 
         <p class="text-subtitle-1 font-weight-bold mb-4 mt-4">Localização</p>
+        <AdminMunicipalityPicker
+          v-if="isAdmin && !isEditMode"
+          class="mb-4"
+          @update:municipality="updateAdminMunicipality"
+        />
         <v-alert
           v-if="requiresMunicipalityBoundary && municipalityBoundaryLoading"
           type="info"

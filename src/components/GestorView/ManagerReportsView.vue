@@ -70,7 +70,9 @@
             <v-col cols="12" sm="3">
               <v-select
                 v-model="filters.status"
-                :items="['HEAVY', 'MODERATE', 'LIGHT']"
+                :items="pruningTypes"
+                item-title="title"
+                item-value="value"
                 label="Tipo de Poda"
                 density="compact"
                 variant="outlined"
@@ -169,9 +171,15 @@
         :headers="tableHeaders"
         :items="prunings"
         :loading="loading"
+        :items-per-page="10"
+        :items-per-page-options="[10, 25, 50]"
+        items-per-page-text="Itens por página:"
         hover
         class="modern-table"
       >
+        <template #no-data>
+          <div class="py-8 text-center text-medium-emphasis">Nenhum dado disponível</div>
+        </template>
         <template #[`item.tree`]="{ item }">
           <div class="d-flex align-center">
             <v-avatar color="green-lighten-4" size="32" class="mr-3">
@@ -203,7 +211,7 @@
             variant="flat"
             class="font-weight-bold"
           >
-            {{ item.type }}
+            {{ getPruningTypeLabel(item.type) }}
           </v-chip>
         </template>
 
@@ -225,7 +233,14 @@
 import type { TreeApiRecord, PruningApiRecord } from '@/types/treeApi'
 import { getTreeHeightRatio } from '@/utils/treePriority'
 import { buildMonthlyPruningSeries } from '@/utils/pruningReportSeries'
+import { pruningTypeLabel } from '@/utils/pruningWorkflow'
 import PageHeader from '@/components/shared/PageHeader.vue'
+
+const PRUNING_TYPE_OPTIONS = [
+  { title: 'Pesada', value: 'HEAVY' },
+  { title: 'Moderada', value: 'MODERATE' },
+  { title: 'Leve', value: 'LIGHT' },
+]
 
 export default {
   name: 'RelatoriosGestorView',
@@ -237,6 +252,7 @@ export default {
       prunings: [] as PruningApiRecord[],
       totalTrees: 0,
       countUrgent: 0,
+      pruningTypes: PRUNING_TYPE_OPTIONS,
       filters: {
         search: '',
         status: null,
@@ -331,6 +347,10 @@ export default {
       if (type === 'HEAVY') return 'red-lighten-1'
       if (type === 'MODERATE') return 'orange-lighten-1'
       return 'green-lighten-1'
+    },
+
+    getPruningTypeLabel(type: string) {
+      return pruningTypeLabel(type)
     },
 
     formatDateFull(dateStr: string) {

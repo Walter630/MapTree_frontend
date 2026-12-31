@@ -62,6 +62,12 @@ export enum Vigor {
   DEAD = 'DEAD',
 }
 
+export type TreeMapOriginFilter = 'ALL' | 'MAPTREE' | 'MINE'
+
+function treeOriginParams(origin: TreeMapOriginFilter) {
+  return origin === 'ALL' ? {} : { origin }
+}
+
 /* ===================================
    TIPOS — Entidades
 =================================== */
@@ -111,6 +117,7 @@ export interface User {
   organization?: {
     id: string
     name: string
+    isActive?: boolean
   }
   managerRequest?: Pick<ManagerRequest, 'id' | 'status' | 'version' | 'requestedOrganizationName' | 'municipalityName' | 'municipalityUf' | 'rejectionReason' | 'createdAt' | 'updatedAt'> | null
   isActive: boolean
@@ -240,6 +247,9 @@ export interface TreeWithAi {
   vigor?: Vigor
   measurements?: Measurement[]
   maintenanceSchedule?: MaintenanceSchedule[]
+  source?: 'MAPTREE' | 'USER' | string
+  verificationStatus?: string
+  municipalityCode?: string | null
 }
 
 /* ===================================
@@ -432,10 +442,10 @@ class ApiConnect {
     return this.axiosInstance.get<T>(url, config)
   }
 
-  public getTreesMap() {
+  public getTreesMap(origin: TreeMapOriginFilter = 'ALL') {
     return this.axiosInstance.get<
       Array<{ id: string; latitude: number; longitude: number; status: string }>
-    >('/trees/map/risk')
+    >('/trees/map/risk', { params: treeOriginParams(origin) })
   }
 
   /**
@@ -449,9 +459,10 @@ class ApiConnect {
     west: number,
     limit = 500,
     signal?: AbortSignal,
+    origin: TreeMapOriginFilter = 'ALL',
   ) {
     return this.axiosInstance.get<any[]>('/trees/bounds', {
-      params: { north, south, east, west, limit },
+      params: { north, south, east, west, limit, ...treeOriginParams(origin) },
       signal,
     })
   }
@@ -460,9 +471,23 @@ class ApiConnect {
    * Busca árvores próximas a uma coordenada (raio em km)
    * Útil para carregar árvores da localização do usuário
    */
-  public getTreesNearby(lat: number, lng: number, radiusKm = 5, limit = 5000, compact = false) {
+  public getTreesNearby(
+    lat: number,
+    lng: number,
+    radiusKm = 5,
+    limit = 5000,
+    compact = false,
+    origin: TreeMapOriginFilter = 'ALL',
+  ) {
     return this.axiosInstance.get<any[]>('/trees/nearby', {
-      params: { lat, lng, radius: radiusKm, limit, ...(compact ? { compact: 'true' } : {}) },
+      params: {
+        lat,
+        lng,
+        radius: radiusKm,
+        limit,
+        ...treeOriginParams(origin),
+        ...(compact ? { compact: 'true' } : {}),
+      },
     })
   }
 
@@ -470,11 +495,11 @@ class ApiConnect {
    * Busca árvores por cidade/região pré-definida
    * Mais eficiente que bounds para regiões conhecidas
    */
-  public getTreesByCity(cityId: string, limit = 10000) {
+  public getTreesByCity(cityId: string, limit = 10000, origin: TreeMapOriginFilter = 'ALL') {
     return this.axiosInstance.get<{ cityId: string; bounds: any; count: number; trees: any[] }>(
       `/trees/city/${cityId}`,
       {
-        params: { limit },
+        params: { limit, ...treeOriginParams(origin) },
       },
     )
   }
@@ -483,14 +508,14 @@ class ApiConnect {
    * Busca estatísticas de uma cidade (contadores rápidos)
    * Útil para mostrar preview antes de carregar árvores
    */
-  public getCityStats(cityId: string) {
+  public getCityStats(cityId: string, origin: TreeMapOriginFilter = 'ALL') {
     return this.axiosInstance.get<{
       cityId: string
       name: string
       total: number
       withRisk: number
       byStatus: Record<string, number>
-    }>(`/trees/city/${cityId}/stats`)
+    }>(`/trees/city/${cityId}/stats`, { params: treeOriginParams(origin) })
   }
 
   /**

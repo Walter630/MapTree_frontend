@@ -101,4 +101,27 @@ describe('RegisterEmployee', () => {
 
     expect(push).toHaveBeenCalledWith('/manager/employees')
   })
+
+  it('mantém o texto centralizado com o ícone e ignora submissões duplicadas enquanto envia', async () => {
+    let finishRequest = () => {}
+    const post = vi.fn().mockImplementation(
+      () => new Promise<{ data: { expiresAt?: string } }>((resolve) => {
+        finishRequest = () => resolve({ data: {} })
+      }),
+    )
+    const { wrapper } = mountComponent(post)
+    await wrapper.get('input[type="email"]').setValue('pessoa@example.com')
+    const submit = wrapper.get('.invitation-submit')
+    expect(submit.find('.v-btn__prepend').exists()).toBe(true)
+    expect(submit.text()).toContain('Enviar convite')
+
+    const vm = wrapper.vm as unknown as { registrar: () => Promise<void> }
+    const request = vm.registrar()
+    await vm.registrar()
+    expect(post).toHaveBeenCalledTimes(1)
+    expect(wrapper.text()).not.toContain('Informe um e-mail válido para enviar o convite.')
+
+    finishRequest()
+    await request
+  })
 })

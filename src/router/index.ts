@@ -143,6 +143,11 @@ const router = createRouter({
               component: () => import('@/pages/TreeRegistrationPage.vue'),
             },
             {
+              path: 'trees',
+              name: 'AdminTrees',
+              component: () => import('@/pages/ManagerTreesPage.vue'),
+            },
+            {
               path: 'map',
               name: 'AdminMap',
               component: () => import('@/pages/map/MapPage.vue'),
@@ -200,6 +205,11 @@ const router = createRouter({
               path: 'trees',
               name: 'ManagerTrees',
               component: () => import('@/pages/ManagerTreesPage.vue'),
+            },
+            {
+              path: 'trees/:treeId/edit',
+              name: 'ManagerTreeEdit',
+              component: () => import('@/pages/TreeRegistrationPage.vue'),
             },
             {
               path: 'routes/daily',

@@ -56,6 +56,9 @@
         :items="users"
         :search="search"
         :loading="loading"
+        :items-per-page="10"
+        :items-per-page-options="[10, 25, 50]"
+        items-per-page-text="Itens por página:"
         class="elevation-0 modern-table"
         hover
       >
@@ -106,7 +109,7 @@
         <template #no-data>
           <div class="text-center py-10">
             <v-icon size="48" color="grey-lighten-1">mdi-account-off-outline</v-icon>
-            <p class="text-body-2 text-grey mt-2">Nenhum funcionário encontrado</p>
+            <p class="text-body-2 text-grey mt-2">Nenhum dado disponível</p>
           </div>
         </template>
       </v-data-table>
@@ -128,7 +131,7 @@
             <v-col cols="12">
               <v-text-field
                 v-model="dialogEdit.item.email"
-                label="Email"
+                label="E-mail"
                 variant="outlined"
                 density="comfortable"
               />

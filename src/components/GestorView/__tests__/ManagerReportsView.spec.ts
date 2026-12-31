@@ -1,5 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { defineComponent, h } from 'vue'
 import { createVuetify } from 'vuetify'
 import * as components from 'vuetify/components'
 import * as directives from 'vuetify/directives'
@@ -7,6 +8,18 @@ import type { PruningApiRecord } from '@/types/treeApi'
 import ManagerReportsView from '../ManagerReportsView.vue'
 
 const get = vi.fn()
+const DataTableStub = defineComponent({
+  name: 'VDataTable',
+  props: ['headers', 'items', 'search', 'loading', 'itemsPerPage', 'itemsPerPageOptions', 'itemsPerPageText'],
+  setup(props, { slots }) {
+    return () => h('div', {
+      'data-testid': 'reports-table',
+      'data-items-per-page': props.itemsPerPage,
+      'data-items-per-page-options': (props.itemsPerPageOptions as unknown[] | undefined)?.join(','),
+      'data-items-per-page-text': props.itemsPerPageText,
+    }, (props.items as unknown[] | undefined)?.length ? [] : slots['no-data']?.())
+  },
+})
 
 function mountPage() {
   return mount(ManagerReportsView, {
@@ -16,7 +29,7 @@ function mountPage() {
         $api: { get: (...args: unknown[]) => get(...args) },
         $router: { push: vi.fn() },
       },
-      stubs: { PageHeader: true, VDataTable: true },
+      stubs: { PageHeader: true, VDataTable: DataTableStub },
     },
   })
 }
@@ -50,5 +63,24 @@ describe('ManagerReportsView', () => {
     expect(vm.chartData.at(-1)).toMatchObject({ count: 9, percent: 100 })
     expect(vm.pruningStats.map(({ value }) => value)).toEqual([33, 33, 33])
     expect(get).toHaveBeenCalledWith('/pruning')
+  })
+
+  it('keeps Portuguese pruning labels, page-size choices and an explicit empty state', async () => {
+    const wrapper = mountPage()
+    await flushPromises()
+    const vm = wrapper.vm as unknown as { getPruningTypeLabel: (type: string) => string }
+    expect(vm.getPruningTypeLabel('HEAVY')).toContain('Pesada')
+    expect(vm.getPruningTypeLabel('MODERATE')).toContain('Moderada')
+    expect(vm.getPruningTypeLabel('LIGHT')).toContain('Leve')
+    expect(wrapper.get('[data-testid="reports-table"]').attributes()).toMatchObject({
+      'data-items-per-page': '10',
+      'data-items-per-page-options': '10,25,50',
+      'data-items-per-page-text': 'Itens por página:',
+    })
+
+    get.mockResolvedValue({ data: [] })
+    const empty = mountPage()
+    await flushPromises()
+    expect(empty.get('[data-testid="reports-table"]').text()).toContain('Nenhum dado disponível')
   })
 })

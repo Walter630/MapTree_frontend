@@ -12,6 +12,12 @@
 import * as L from 'leaflet'
 import { getSoilInfo } from './soilData'
 
+function soilMarkerOutline(): string {
+  return typeof document !== 'undefined' && document.documentElement.dataset.theme === 'dark'
+    ? '#f8fafc'
+    : '#17231b'
+}
+
 // ============================================================
 // TIPOS
 // ============================================================
@@ -240,10 +246,10 @@ export function renderSoilGrid(
     // Marcador central com tooltip
     const marker = L.circleMarker(cell.center, {
       radius: 4,
-      color: '#fff',
+      color: soilMarkerOutline(),
       fillColor: info.color,
       fillOpacity: 1,
-      weight: 1,
+      weight: 2,
     })
 
     marker.bindTooltip(info.name, {
@@ -367,10 +373,10 @@ export function renderSoilPolygons(
     // Marcador no centro
     const centerMarker = L.circleMarker(area.center, {
       radius: 6,
-      color: '#fff',
+      color: soilMarkerOutline(),
       fillColor: info.color,
       fillOpacity: 0.9,
-      weight: 2,
+      weight: 2.5,
     })
 
     centerMarker.bindTooltip(info.name, {
@@ -409,10 +415,10 @@ export function renderSoilDots(
 
     const dot = L.circleMarker([point.lat, point.lng], {
       radius: radius,
-      color: info.color,
+      color: soilMarkerOutline(),
       fillColor: info.color,
       fillOpacity: opacity,
-      weight: 0,
+      weight: 2,
       renderer: canvasLayer,
     })
 
@@ -466,10 +472,10 @@ export function renderSoilCircles(
     // Centro
     const center = L.circleMarker([point.lat, point.lng], {
       radius: 5,
-      color: '#fff',
+      color: soilMarkerOutline(),
       fillColor: info.color,
       fillOpacity: 1,
-      weight: 2,
+      weight: 2.5,
       renderer: canvasLayer,
     })
 
