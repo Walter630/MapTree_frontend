@@ -29,7 +29,10 @@ As consultas usam os escopos de árvore, agendamento e histórico de poda já ap
 - Para riscos, a releitura e a validação da preferência usam o mesmo escopo de leitura autorizado da lista ativa. O escopo de agendas e podas permanece inalterado.
 - Depois de ocultar ou restaurar, o frontend busca novamente `{ visible, hidden }` e atualiza cartões e contadores com essa resposta persistida. Se a leitura falhar depois de um PATCH aceito, só a leitura pode ser repetida; o PATCH não é reenviado automaticamente.
 - Se o PATCH retorna 404 porque a notificação perdeu acesso ou deixou de existir, o frontend limpa o cartão em cache e relê a lista atual sem repetir o PATCH.
-- Respostas iniciadas em outro token de sessão são descartadas. Em 401/403, o cliente limpa cartões visíveis e ocultos e mostra que o acesso precisa ser atualizado.
+- Cada leitura possui uma sequência; somente a leitura mais recente do contexto ativo pode aplicar listas ou mensagens de falha. A confirmação após um PATCH aceito inicia uma nova leitura e torna obsoletas as anteriores. Ações em IDs diferentes continuam permitidas; o mesmo ID permanece bloqueado até terminar.
+- O contexto é renovado ao detectar outro token, receber 401/403 ou desmontar a tela. Todas as operações anteriores ficam invalidadas, inclusive PATCHs ainda pendentes, erros e blocos de finalização. Uma resposta antiga nunca pode apagar os dados já carregados por uma sessão nova.
+- Em 401/403 do contexto vigente, o cliente limpa cartões visíveis e ocultos, invalida leituras e gravações pendentes e informa a mudança de acesso. Mesmo uma leitura antiga desse contexto que receba 401/403 revoga o contexto; uma resposta bem-sucedida pendente não pode repovoar as listas. Uma nova tentativa explícita pode revalidar o acesso em um novo contexto.
+- Nenhuma resposta modifica o estado após a desmontagem. Preferências existentes e contratos do backend permanecem inalterados; não há migração de dados.
 
 ## Critérios de regressão
 
@@ -37,7 +40,13 @@ As consultas usam os escopos de árvore, agendamento e histórico de poda já ap
 | --- | --- | --- |
 | Gestor ativo oculta/restaura risco compartilhado de outro município | O mesmo ID muda entre `visible` e `hidden` sem duplicar nem desaparecer | E2E Nest/MongoDB no backend e Chromium com recarga no frontend |
 | PATCH confirma, mas a primeira releitura falha | O frontend tenta GET novamente sem reenviar PATCH | Teste unitário e E2E com resposta GET transitória |
-| Sessão/empresa muda ou a API retorna 403 | Resposta antiga é ignorada e as listas são limpas | Teste unitário de token trocado e revogação |
+| Dois IDs são ocultados/restaurados, GET anterior chega por último | Listas e contadores conservam a resposta mais recente do servidor | Unitário com promises controladas e Chromium |
+| PATCH/GET retorna 401/403 com GET ou PATCH anterior pendente | Listas permanecem vazias; operação antiga não inicia outra leitura nem altera erro/pending | Unitários de revogação concorrente |
+| Sessão B carrega antes do sucesso/erro da sessão A | Dados, carregamento e ações de B são preservados | Unitários de troca de token |
+| Retry explícito após 403, com resposta anterior ainda pendente | Novo contexto pode recuperar acesso; resposta antiga é ignorada | Unitário com promises controladas |
+| Leitura obsoleta falha transitoriamente | Não inicia retry nem sobrescreve resultado/erro vigente | Unitário de erro fora de ordem |
+| Componente desmontado durante GET/PATCH | Nenhuma resposta altera estado ou inicia GET posterior | Unitários de desmontagem |
+| Ocorrência encerrada é restaurada | Confirmação vazia não reintroduz cartão | Unitário e integração com MongoDB |
 
 ## Validação
 

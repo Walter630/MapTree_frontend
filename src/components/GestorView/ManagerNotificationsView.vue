@@ -158,6 +158,13 @@ interface ManagerNotificationsResponse {
   hidden: Array<TreeNotification & { id: string }>
 }
 
+interface NotificationContext {
+  token: string | null
+  version: number
+}
+
+type NotificationReadResult = 'applied' | 'discarded' | 'failed'
+
 export default defineComponent({
   name: 'ManagerNotificacoesView',
   components: { PageHeader },
@@ -169,6 +176,11 @@ export default defineComponent({
     notificacoes: [] as (TreeNotification & { id: string })[],
     hiddenNotifications: [] as (TreeNotification & { id: string })[],
     pendingNotificationActions: [] as string[],
+    notificationSessionToken: null as string | null,
+    notificationContextVersion: 0,
+    notificationReadVersion: 0,
+    notificationsAccessRevoked: false,
+    notificationsDisposed: false,
   }),
 
   computed: {
@@ -181,13 +193,49 @@ export default defineComponent({
     this.fetchAllData()
   },
 
+  beforeUnmount() {
+    this.notificationsDisposed = true
+    this.notificationContextVersion += 1
+    this.notificationReadVersion += 1
+  },
+
   methods: {
     getSessionToken(): string | null {
       return typeof window === 'undefined' ? null : window.localStorage.getItem('accessToken')
     },
 
-    isCurrentSession(sessionToken: string | null): boolean {
-      return this.getSessionToken() === sessionToken
+    resetNotificationContext(token: string | null) {
+      this.notificationContextVersion += 1
+      this.notificationReadVersion += 1
+      this.notificationSessionToken = token
+      this.notificationsAccessRevoked = false
+      this.pendingNotificationActions = []
+      this.loading = false
+      this.errorMessage = ''
+      this.clearNotifications()
+    },
+
+    getNotificationContext(): NotificationContext {
+      const token = this.getSessionToken()
+      if (token !== this.notificationSessionToken) this.resetNotificationContext(token)
+      return { token, version: this.notificationContextVersion }
+    },
+
+    isCurrentNotificationContext(context: NotificationContext): boolean {
+      if (this.notificationsDisposed || context.version !== this.notificationContextVersion) return false
+      if (context.token !== this.getSessionToken()) {
+        this.resetNotificationContext(this.getSessionToken())
+        this.errorMessage = 'A sessão ou empresa mudou. Atualize a página para consultar os avisos atuais.'
+        return false
+      }
+      return true
+    },
+
+    revokeNotificationContext(context: NotificationContext) {
+      if (!this.isCurrentNotificationContext(context)) return
+      this.resetNotificationContext(context.token)
+      this.notificationsAccessRevoked = true
+      this.errorMessage = 'Seu acesso às notificações mudou. Atualize a página para consultar os avisos atuais.'
     },
 
     clearNotifications() {
@@ -206,35 +254,41 @@ export default defineComponent({
       this.hiddenNotifications = Array.isArray(data.hidden) ? data.hidden : []
     },
 
-    async readNotifications(sessionToken: string | null): Promise<boolean> {
-      const { data } = await this.$api.get<ManagerNotificationsResponse>('/manager/notifications')
-      if (!this.isCurrentSession(sessionToken)) {
-        this.clearNotifications()
-        this.errorMessage = 'A sessão ou empresa mudou. Atualize a página para consultar os avisos atuais.'
-        return false
+    async readNotifications(
+      context: NotificationContext,
+      failureMessage: string,
+    ): Promise<NotificationReadResult> {
+      if (!this.isCurrentNotificationContext(context)) return 'discarded'
+      const requestVersion = ++this.notificationReadVersion
+      try {
+        const { data } = await this.$api.get<ManagerNotificationsResponse>('/manager/notifications')
+        if (!this.isCurrentNotificationContext(context) || requestVersion !== this.notificationReadVersion) {
+          return 'discarded'
+        }
+        this.applyNotificationResponse(data)
+        this.errorMessage = ''
+        return 'applied'
+      } catch (error) {
+        if (!this.isCurrentNotificationContext(context)) return 'discarded'
+        const status = this.getApiErrorStatus(error)
+        // A revogação vale para todo o contexto, inclusive se outro GET já começou.
+        if (status === 401 || status === 403) {
+          this.revokeNotificationContext(context)
+          return 'discarded'
+        }
+        if (requestVersion !== this.notificationReadVersion) return 'discarded'
+        this.errorMessage = failureMessage
+        return 'failed'
       }
-      this.applyNotificationResponse(data)
-      return true
     },
 
-    async refreshAfterPreferenceChange(sessionToken: string | null, patchWasAccepted = true): Promise<void> {
+    async refreshAfterPreferenceChange(context: NotificationContext, patchWasAccepted = true): Promise<void> {
+      const failureMessage = patchWasAccepted
+        ? 'A alteração foi salva, mas não foi possível atualizar as notificações. Tente recarregar.'
+        : 'A notificação não está mais disponível e a lista não pôde ser atualizada. Tente recarregar.'
       for (let attempt = 0; attempt < 2; attempt += 1) {
-        try {
-          await this.readNotifications(sessionToken)
-          return
-        } catch (error) {
-          const status = this.getApiErrorStatus(error)
-          if (!this.isCurrentSession(sessionToken) || status === 401 || status === 403) {
-            this.clearNotifications()
-            this.errorMessage = 'Seu acesso às notificações mudou. Atualize a página para consultar os avisos atuais.'
-            return
-          }
-          if (attempt === 1) {
-            this.errorMessage = patchWasAccepted
-              ? 'A alteração foi salva, mas não foi possível atualizar as notificações. Tente recarregar.'
-              : 'A notificação não está mais disponível e a lista não pôde ser atualizada. Tente recarregar.'
-          }
-        }
+        const result = await this.readNotifications(context, attempt === 1 ? failureMessage : '')
+        if (result !== 'failed') return
       }
     },
 
@@ -291,82 +345,56 @@ export default defineComponent({
     },
 
     async fetchAllData() {
+      if (this.notificationsDisposed) return
+      if (this.notificationsAccessRevoked) this.resetNotificationContext(this.getSessionToken())
+      const context = this.getNotificationContext()
       if (this.loading) return
-      const sessionToken = this.getSessionToken()
       this.loading = true
       this.errorMessage = ''
       try {
-        await this.readNotifications(sessionToken)
-      } catch (error) {
-        const status = this.getApiErrorStatus(error)
-        if (!this.isCurrentSession(sessionToken) || status === 401 || status === 403) {
-          this.clearNotifications()
-          this.errorMessage = 'Seu acesso às notificações mudou. Atualize a página para consultar os avisos atuais.'
-        } else {
-          this.errorMessage = 'Não foi possível carregar as notificações. Tente novamente.'
-        }
+        await this.readNotifications(context, 'Não foi possível carregar as notificações. Tente novamente.')
       } finally {
-        this.loading = false
+        if (this.isCurrentNotificationContext(context)) this.loading = false
       }
     },
 
     async markAsRead(id: string) {
-      if (!id || this.pendingNotificationActions.includes(id)) return
-      if (!this.notificacoes.some((item) => item.id === id)) return
-      const sessionToken = this.getSessionToken()
-      this.pendingNotificationActions.push(id)
-      this.errorMessage = ''
-      try {
-        await this.$api.patch(`/manager/notifications/${encodeURIComponent(id)}`, { hidden: true })
-        if (!this.isCurrentSession(sessionToken)) {
-          this.clearNotifications()
-          this.errorMessage = 'A sessão ou empresa mudou. Atualize a página para consultar os avisos atuais.'
-          return
-        }
-        await this.refreshAfterPreferenceChange(sessionToken)
-      } catch (error) {
-        const status = this.getApiErrorStatus(error)
-        if (!this.isCurrentSession(sessionToken) || status === 401 || status === 403) {
-          this.clearNotifications()
-          this.errorMessage = 'Seu acesso às notificações mudou. Atualize a página para consultar os avisos atuais.'
-        } else if (status === 404) {
-          this.clearNotifications()
-          await this.refreshAfterPreferenceChange(sessionToken, false)
-        } else {
-          this.errorMessage = 'Não foi possível ocultar a notificação. Ela continua disponível para tentar novamente.'
-        }
-      } finally {
-        this.pendingNotificationActions = this.pendingNotificationActions.filter((item) => item !== id)
-      }
+      await this.setNotificationHidden(id, true)
     },
 
     async restoreNotification(id: string) {
+      await this.setNotificationHidden(id, false)
+    },
+
+    async setNotificationHidden(id: string, hidden: boolean) {
+      if (this.notificationsDisposed) return
+      const context = this.getNotificationContext()
       if (!id || this.pendingNotificationActions.includes(id)) return
-      if (!this.hiddenNotifications.some((item) => item.id === id)) return
-      const sessionToken = this.getSessionToken()
+      const source = hidden ? this.notificacoes : this.hiddenNotifications
+      if (!source.some((item) => item.id === id)) return
       this.pendingNotificationActions.push(id)
       this.errorMessage = ''
       try {
-        await this.$api.patch(`/manager/notifications/${encodeURIComponent(id)}`, { hidden: false })
-        if (!this.isCurrentSession(sessionToken)) {
-          this.clearNotifications()
-          this.errorMessage = 'A sessão ou empresa mudou. Atualize a página para consultar os avisos atuais.'
-          return
-        }
-        await this.refreshAfterPreferenceChange(sessionToken)
+        await this.$api.patch(`/manager/notifications/${encodeURIComponent(id)}`, { hidden })
+        if (!this.isCurrentNotificationContext(context)) return
+        await this.refreshAfterPreferenceChange(context)
       } catch (error) {
+        if (!this.isCurrentNotificationContext(context)) return
         const status = this.getApiErrorStatus(error)
-        if (!this.isCurrentSession(sessionToken) || status === 401 || status === 403) {
-          this.clearNotifications()
-          this.errorMessage = 'Seu acesso às notificações mudou. Atualize a página para consultar os avisos atuais.'
+        if (status === 401 || status === 403) {
+          this.revokeNotificationContext(context)
         } else if (status === 404) {
           this.clearNotifications()
-          await this.refreshAfterPreferenceChange(sessionToken, false)
+          await this.refreshAfterPreferenceChange(context, false)
         } else {
-          this.errorMessage = 'Não foi possível restaurar a notificação. Ela continua em Ocultas para tentar novamente.'
+          this.errorMessage = hidden
+            ? 'Não foi possível ocultar a notificação. Ela continua disponível para tentar novamente.'
+            : 'Não foi possível restaurar a notificação. Ela continua em Ocultas para tentar novamente.'
         }
       } finally {
-        this.pendingNotificationActions = this.pendingNotificationActions.filter((item) => item !== id)
+        if (this.isCurrentNotificationContext(context)) {
+          this.pendingNotificationActions = this.pendingNotificationActions.filter((item) => item !== id)
+        }
       }
     },
 
